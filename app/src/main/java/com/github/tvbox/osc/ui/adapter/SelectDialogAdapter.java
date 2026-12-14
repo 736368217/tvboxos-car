@@ -88,13 +88,8 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
         holder.itemView.setSelected(selected);
         if (view != null) {
             view.setSelected(selected);
-            if (selected) {
-                view.setTextColor(0xff02f8e1);
-                view.setTypeface(Typeface.defaultFromStyle(Typeface.BOLD));
-            } else {
-                view.setTextColor(Color.WHITE);
-                view.setTypeface(Typeface.defaultFromStyle(Typeface.NORMAL));
-            }
+            view.setTextColor(Color.WHITE);
+            view.setTypeface(Typeface.defaultFromStyle(selected ? Typeface.BOLD : Typeface.NORMAL));
             view.setText(name);
         }
         holder.itemView.setOnClickListener(new View.OnClickListener() {

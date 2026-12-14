@@ -246,7 +246,7 @@ public class DetailActivity extends BaseActivity {
                 helper.itemView.setSelected(selected);
                 TextView tvFlag = helper.getView(R.id.tvSeriesFlag);
                 tvFlag.setText(item);
-                tvFlag.setTextColor(selected ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+                tvFlag.setTextColor(Color.WHITE);
                 helper.getView(R.id.tvSeriesFlagSelect).setVisibility(selected ? View.VISIBLE : View.GONE);
                 helper.itemView.setNextFocusUpId(tvSeriesGroup.getVisibility() == View.VISIBLE ? R.id.mSeriesSortTv : R.id.mGridViewFlag);
                 helper.itemView.setNextFocusDownId(R.id.mGridView);
@@ -295,7 +295,7 @@ public class DetailActivity extends BaseActivity {
                 helper.itemView.setSelected(selected);
                 TextView tvSeries = helper.getView(R.id.tvSeriesFlag);
                 tvSeries.setText(item);
-                tvSeries.setTextColor(selected ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+                tvSeries.setTextColor(Color.WHITE);
                 helper.getView(R.id.tvSeriesFlagSelect).setVisibility(selected ? View.VISIBLE : View.GONE);
                 helper.itemView.setNextFocusUpId(R.id.mGridViewFlag);
                 if (helper.getLayoutPosition() == getData().size() - 1) {
@@ -832,7 +832,7 @@ public class DetailActivity extends BaseActivity {
         if (tvCollect == null) return;
         tvCollect.setText(collected ? "已收藏" : "加入收藏");
         tvCollect.setSelected(collected);
-        tvCollect.setTextColor(collected ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+        tvCollect.setTextColor(Color.WHITE);
     }
 
     private void copyPlayUrlToClipboard() {

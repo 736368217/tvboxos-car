@@ -8,31 +8,13 @@
     android:paddingRight="@dimen/vs_30"
     android:paddingBottom="@dimen/vs_20">
 
-    <!-- 顶部页面标题栏 -->
+    <!-- 顶部页面标题栏：克制无边框标题，保留原始沉稳风格 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="@dimen/vs_14"
+        android:layout_marginBottom="@dimen/vs_10"
         android:gravity="center_vertical"
         android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/tvSettingBack"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="@dimen/vs_18"
-            android:layout_marginRight="@dimen/vs_18"
-            android:background="@drawable/button_danmu_setting"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:minHeight="@dimen/vs_48"
-            android:minWidth="@dimen/vs_100"
-            android:paddingLeft="@dimen/vs_20"
-            android:paddingRight="@dimen/vs_20"
-            android:text="‹ 返回"
-            android:textColor="@color/dialog_text_primary"
-            android:textSize="@dimen/ts_22" />
 
         <TextView
             android:id="@+id/tvSettingTitle"
@@ -41,14 +23,14 @@
             android:layout_weight="1"
             android:text="设置"
             android:textColor="@android:color/white"
-            android:textSize="@dimen/ts_34"
+            android:textSize="@dimen/ts_30"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvSettingVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="@color/car_text_secondary"
+            android:textColor="@color/car_text_muted"
             android:textSize="@dimen/ts_18" />
     </LinearLayout>
 
@@ -115,11 +97,11 @@
                     android:textSize="@dimen/ts_30" />
             </LinearLayout>
 
-            <!-- 核心车机设置入口（高级设置 + 检查更新） -->
+            <!-- 核心车机设置入口（高级设置 + 检查更新 + 关于） -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/vs_60"
-                android:layout_marginBottom="@dimen/vs_14"
+                android:layout_marginBottom="@dimen/vs_12"
                 android:focusable="false"
                 android:orientation="horizontal">
 
@@ -127,9 +109,9 @@
                     android:id="@+id/llAdvancedSettings"
                     android:layout_width="@dimen/vs_0"
                     android:layout_height="match_parent"
-                    android:layout_marginEnd="@dimen/vs_6"
-                    android:layout_marginRight="@dimen/vs_6"
-                    android:layout_weight="1.3"
+                    android:layout_marginEnd="@dimen/vs_5"
+                    android:layout_marginRight="@dimen/vs_5"
+                    android:layout_weight="1.8"
                     android:background="@drawable/shape_setting_model_focus"
                     android:clickable="true"
                     android:focusable="true"
@@ -143,8 +125,7 @@
                         android:layout_height="wrap_content"
                         android:text="高级设置"
                         android:textColor="@android:color/white"
-                        android:textSize="@dimen/ts_24"
-                        android:textStyle="bold" />
+                        android:textSize="@dimen/ts_24" />
 
                     <Space
                         android:layout_width="0dp"
@@ -158,7 +139,7 @@
                         android:ellipsize="end"
                         android:singleLine="true"
                         android:text="播放增强 · 返回组件"
-                        android:textColor="@color/car_accent"
+                        android:textColor="@color/car_text_secondary"
                         android:textSize="@dimen/ts_22" />
 
                     <TextView
@@ -175,9 +156,11 @@
                     android:id="@+id/llCheckUpdate"
                     android:layout_width="@dimen/vs_0"
                     android:layout_height="match_parent"
-                    android:layout_marginStart="@dimen/vs_6"
-                    android:layout_marginLeft="@dimen/vs_6"
-                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/vs_5"
+                    android:layout_marginLeft="@dimen/vs_5"
+                    android:layout_marginEnd="@dimen/vs_5"
+                    android:layout_marginRight="@dimen/vs_5"
+                    android:layout_weight="1.3"
                     android:background="@drawable/shape_setting_model_focus"
                     android:clickable="true"
                     android:focusable="true"
@@ -191,8 +174,7 @@
                         android:layout_height="wrap_content"
                         android:text="检查更新"
                         android:textColor="@android:color/white"
-                        android:textSize="@dimen/ts_24"
-                        android:textStyle="bold" />
+                        android:textSize="@dimen/ts_24" />
 
                     <Space
                         android:layout_width="0dp"
@@ -207,6 +189,43 @@
                         android:singleLine="true"
                         android:textColor="@color/car_text_secondary"
                         android:textSize="@dimen/ts_22" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/vs_10"
+                        android:layout_marginLeft="@dimen/vs_10"
+                        android:text="›"
+                        android:textColor="@color/car_text_muted"
+                        android:textSize="@dimen/ts_30" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/llAbout"
+                    android:layout_width="@dimen/vs_0"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="@dimen/vs_5"
+                    android:layout_marginLeft="@dimen/vs_5"
+                    android:layout_weight="0.7"
+                    android:background="@drawable/shape_setting_model_focus"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingLeft="@dimen/vs_20"
+                    android:paddingRight="@dimen/vs_20">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="关于"
+                        android:textColor="@android:color/white"
+                        android:textSize="@dimen/ts_24" />
+
+                    <Space
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1" />
 
                     <TextView
                         android:layout_width="wrap_content"
@@ -429,7 +448,7 @@
                         android:ellipsize="middle"
                         android:gravity="end"
                         android:singleLine="true"
-                        android:textColor="@color/car_accent"
+                        android:textColor="@color/car_text_secondary"
                         android:textSize="@dimen/ts_24" />
 
                     <TextView
@@ -1215,8 +1234,6 @@
                     android:layout_height="match_parent"
                     android:layout_marginStart="@dimen/vs_5"
                     android:layout_marginLeft="@dimen/vs_5"
-                    android:layout_marginEnd="@dimen/vs_5"
-                    android:layout_marginRight="@dimen/vs_5"
                     android:layout_weight="1"
                     android:background="@drawable/shape_setting_model_focus"
                     android:clickable="true"
@@ -1230,43 +1247,6 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="重置壁纸"
-                        android:textColor="@android:color/white"
-                        android:textSize="@dimen/ts_24" />
-
-                    <Space
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="@dimen/vs_10"
-                        android:layout_marginLeft="@dimen/vs_10"
-                        android:text="›"
-                        android:textColor="@color/car_text_muted"
-                        android:textSize="@dimen/ts_30" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/llAbout"
-                    android:layout_width="@dimen/vs_0"
-                    android:layout_height="match_parent"
-                    android:layout_marginStart="@dimen/vs_5"
-                    android:layout_marginLeft="@dimen/vs_5"
-                    android:layout_weight="1"
-                    android:background="@drawable/shape_setting_model_focus"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingLeft="@dimen/vs_20"
-                    android:paddingRight="@dimen/vs_20">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="关于"
                         android:textColor="@android:color/white"
                         android:textSize="@dimen/ts_24" />
 

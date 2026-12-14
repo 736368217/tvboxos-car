@@ -18,11 +18,11 @@
             </shape>
         </clip>
     </item>
-    <!-- 当前进度 -->
+    <!-- 当前进度：沉稳原生主题蓝 -->
     <item android:id="@android:id/progress" android:gravity="center_vertical">
         <clip>
             <shape android:shape="rectangle">
-                <solid android:color="@color/color_02F8E1" />
+                <solid android:color="@color/color_0CADE2" />
                 <corners android:radius="@dimen/vs_4" />
                 <size android:height="@dimen/vs_8" />
             </shape>

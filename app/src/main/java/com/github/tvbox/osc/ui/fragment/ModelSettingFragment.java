@@ -118,15 +118,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     @Override
     protected void init() {
-        View settingBack = findViewById(R.id.tvSettingBack);
-        if (settingBack != null) {
-            settingBack.setOnClickListener(v -> {
-                FastClickCheckUtil.check(v);
-                if (mActivity != null) {
-                    mActivity.onBackPressed();
-                }
-            });
-        }
         TextView tvSettingVersion = findViewById(R.id.tvSettingVersion);
         if (tvSettingVersion != null) {
             tvSettingVersion.setText("B01 · " + BuildConfig.VERSION_NAME);
@@ -1116,13 +1107,13 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvAdvancedSummary.setText(back + " · " + brightness);
     }
 
-    /** 统一为开关型设置项着青色（开）或次要灰白（关），提升扫视辨识度。 */
+    /** 统一为开关型设置项着纯白（开）或柔和灰白（关），保持沉稳原生风格。 */
     private void setToggleValue(TextView view, boolean enabled, String onText, String offText) {
         if (view == null) return;
         view.setText(enabled ? onText : offText);
         if (mContext != null) {
             view.setTextColor(ContextCompat.getColor(mContext,
-                    enabled ? R.color.car_accent : R.color.car_text_muted));
+                    enabled ? R.color.dialog_text_primary : R.color.car_text_muted));
         }
     }
 

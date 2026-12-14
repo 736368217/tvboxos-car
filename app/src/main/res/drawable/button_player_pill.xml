@@ -1,43 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Pressed: strong tactile feedback for car touchscreen -->
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <corners android:radius="@dimen/vs_12" />
-            <solid android:color="#CC0CADE2" />
-            <stroke android:width="1.5mm" android:color="@android:color/white" />
+            <corners android:radius="@dimen/vs_6" />
+            <solid android:color="#E63B4358" />
         </shape>
     </item>
-    <!-- Selected + Focused -->
     <item android:state_selected="true" android:state_focused="true">
         <shape android:shape="rectangle">
-            <corners android:radius="@dimen/vs_12" />
-            <solid android:color="#4D02F8E1" />
-            <stroke android:width="2mm" android:color="@color/color_02F8E1" />
-        </shape>
-    </item>
-    <!-- Selected / Active toggle state: crisp cyan accent pill -->
-    <item android:state_selected="true">
-        <shape android:shape="rectangle">
-            <corners android:radius="@dimen/vs_12" />
-            <solid android:color="#3302F8E1" />
-            <stroke android:width="1.5mm" android:color="#CC02F8E1" />
-        </shape>
-    </item>
-    <!-- D-pad / keyboard focus -->
-    <item android:state_focused="true">
-        <shape android:shape="rectangle">
-            <corners android:radius="@dimen/vs_12" />
-            <solid android:color="@color/dialog_control_bg_focused" />
+            <corners android:radius="@dimen/vs_6" />
+            <solid android:color="@color/color_BD0CADE2" />
             <stroke android:width="1.5mm" android:color="@android:color/white" />
         </shape>
     </item>
-    <!-- Default dark translucent pill -->
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/vs_6" />
+            <solid android:color="@color/color_BD0CADE2" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/vs_6" />
+            <solid android:color="@color/color_CC353744" />
+            <stroke android:width="1.5mm" android:color="@android:color/white" />
+        </shape>
+    </item>
     <item>
         <shape android:shape="rectangle">
-            <corners android:radius="@dimen/vs_12" />
+            <corners android:radius="@dimen/vs_6" />
             <solid android:color="#CC252936" />
-            <stroke android:width="1mm" android:color="#40FFFFFF" />
         </shape>
     </item>
 </selector>

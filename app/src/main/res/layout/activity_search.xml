@@ -24,21 +24,20 @@
             <TextView
                 android:id="@+id/tvSearchCheckboxBtn"
                 android:layout_width="match_parent"
-                android:layout_height="44mm"
-                android:background="@drawable/button_danmu_setting"
+                android:layout_height="40mm"
+                android:background="@drawable/shape_user_focus"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="指定搜索源"
                 android:textColor="@android:color/white"
                 android:textSize="@dimen/ts_22"
-                android:textStyle="bold"
                 tools:ignore="InOrMmUsage" />
 
             <FrameLayout
                 android:layout_width="match_parent"
-                android:layout_height="54mm"
-                android:layout_marginTop="@dimen/vs_12"
+                android:layout_height="50mm"
+                android:layout_marginTop="@dimen/vs_10"
                 tools:ignore="InOrMmUsage">
 
                 <EditText
@@ -58,41 +57,40 @@
 
                 <TextView
                     android:id="@+id/btnClearInput"
-                    android:layout_width="@dimen/vs_45"
-                    android:layout_height="@dimen/vs_45"
+                    android:layout_width="42mm"
+                    android:layout_height="42mm"
                     android:layout_gravity="end|center_vertical"
                     android:layout_marginEnd="@dimen/vs_4"
                     android:layout_marginRight="@dimen/vs_4"
-                    android:background="@drawable/button_danmu_setting"
+                    android:background="@drawable/shape_user_focus"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:includeFontPadding="false"
                     android:text="×"
                     android:textColor="@android:color/white"
-                    android:textSize="@dimen/ts_26"
+                    android:textSize="@dimen/ts_24"
                     android:visibility="gone" />
             </FrameLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/vs_50"
-                android:layout_marginTop="@dimen/vs_12"
+                android:layout_marginTop="@dimen/vs_10"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/tvSearch"
                     android:layout_width="0mm"
                     android:layout_height="match_parent"
-                    android:layout_weight="1.3"
-                    android:background="@drawable/button_detail_play"
+                    android:layout_weight="1"
+                    android:background="@drawable/shape_user_focus"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:text="搜索"
                     android:textColor="@android:color/white"
-                    android:textSize="@dimen/ts_22"
-                    android:textStyle="bold" />
+                    android:textSize="@dimen/ts_22" />
 
                 <Space
                     android:layout_width="@dimen/vs_10"
@@ -103,7 +101,7 @@
                     android:layout_width="0mm"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:background="@drawable/button_danmu_setting"
+                    android:background="@drawable/shape_user_focus"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
@@ -115,15 +113,16 @@
             <TextView
                 android:id="@+id/tvKeyboardToggle"
                 android:layout_width="match_parent"
-                android:layout_height="44mm"
-                android:layout_marginTop="@dimen/vs_12"
-                android:background="@drawable/button_danmu_setting"
+                android:layout_height="40mm"
+                android:layout_marginTop="@dimen/vs_8"
+                android:background="@drawable/shape_user_focus"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="字母键盘 ▾"
+                android:text="收起键盘"
                 android:textColor="@color/color_CCFFFFFF"
                 android:textSize="@dimen/ts_20"
+                android:visibility="gone"
                 tools:ignore="InOrMmUsage" />
         </LinearLayout>
 
@@ -132,7 +131,7 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:visibility="gone" />
+            android:visibility="visible" />
 
         <LinearLayout
             android:id="@+id/remoteRoot"
@@ -173,10 +172,10 @@
         <TextView
             android:id="@+id/wordSwitch"
             android:layout_width="match_parent"
-            android:layout_height="44mm"
+            android:layout_height="40mm"
             android:layout_gravity="center_horizontal"
             android:layout_marginBottom="@dimen/vs_10"
-            android:background="@drawable/button_danmu_setting"
+            android:background="@drawable/shape_user_focus"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
@@ -189,9 +188,10 @@
         <com.owen.tvrecyclerview.widget.TvRecyclerView
             android:id="@+id/mGridViewWord"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipChildren="false"
-            android:clipToPadding="false"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipChildren="true"
+            android:clipToPadding="true"
             app:tv_horizontalSpacingWithMargins="@dimen/vs_5"
             app:tv_selectedItemIsCentered="true"
             app:tv_verticalSpacingWithMargins="@dimen/vs_5" />
@@ -236,8 +236,8 @@
             <TextView
                 android:id="@+id/tvHistoryClear"
                 android:layout_width="wrap_content"
-                android:layout_height="44mm"
-                android:background="@drawable/button_danmu_setting"
+                android:layout_height="40mm"
+                android:background="@drawable/shape_user_focus"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"

@@ -57,8 +57,7 @@ public class GridFilterKVAdapter extends BaseQuickAdapter<String, BaseViewHolder
         valueTv.setText(item);
         valueTv.setSelected(isSelected);
         valueTv.getPaint().setFakeBoldText(isSelected);
-        valueTv.setTextColor(ContextCompat.getColor(mContext,
-                isSelected ? R.color.color_02F8E1 : R.color.color_FFFFFF));
+        valueTv.setTextColor(ContextCompat.getColor(mContext, R.color.color_FFFFFF));
         valueTv.invalidate();
     }
 }

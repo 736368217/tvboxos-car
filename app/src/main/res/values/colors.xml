@@ -46,24 +46,26 @@
     <color name="dialog_control_bg">#80353744</color>
     <color name="dialog_control_bg_focused">#CC1890FF</color>
     <color name="dialog_control_stroke">#22FFFFFF</color>
-    <color name="dialog_control_stroke_focused">#CC02F8E1</color>
+    <color name="dialog_control_stroke_focused">#80FFFFFF</color>
     <color name="dialog_input_bg">#66353744</color>
     <color name="dialog_text_primary">#FFFFFFFF</color>
     <color name="dialog_text_hint">#80FFFFFF</color>
 
-    <!-- Car HMI semantic design tokens (B01 2880x1620 d160) -->
-    <color name="car_accent">#02F8E1</color>
-    <color name="car_accent_fill">#2602F8E1</color>
-    <color name="car_accent_press_fill">#4002F8E1</color>
-    <color name="car_accent_stroke">#CC02F8E1</color>
+    <!-- Car HMI semantic design tokens (calm native B01 palette, no neon/wireframe) -->
+    <color name="car_accent">#FF3CA9E8</color>
+    <color name="car_accent_fill">#BD0CADE2</color>
+    <color name="car_accent_press_fill">#CC1890FF</color>
+    <color name="car_accent_stroke">#FFFFFFFF</color>
     <color name="car_text_secondary">#B3FFFFFF</color>
-    <color name="car_text_muted">#99FFFFFF</color>
-    <color name="car_section_header">#CC02F8E1</color>
-    <color name="car_tile_bg">#8C242838</color>
-    <color name="car_tile_stroke">#26FFFFFF</color>
+    <color name="car_text_muted">#8CFFFFFF</color>
+    <color name="car_section_header">#8CFFFFFF</color>
+    <color name="car_tile_bg">#6632364E</color>
+    <color name="car_tile_press_bg">#99484E6E</color>
+    <color name="car_user_press_bg">#995A5F70</color>
+    <color name="car_tile_stroke">#00000000</color>
     <color name="car_control_normal">#CCFFFFFF</color>
-    <color name="car_danger_bg">#D9D93025</color>
-    <color name="car_danger_bg_pressed">#FFE53935</color>
-    <color name="car_danger_stroke">#FFFF8A80</color>
+    <color name="car_danger_bg">#B3A62828</color>
+    <color name="car_danger_bg_pressed">#D9C62828</color>
+    <color name="car_danger_stroke">#FFFFFFFF</color>
     <color name="car_play_bg_pressed">#FFFF7A29</color>
 </resources>

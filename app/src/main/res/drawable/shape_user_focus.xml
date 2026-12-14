@@ -3,28 +3,25 @@
     <item android:state_pressed="true">
         <shape>
             <corners android:radius="10mm" />
-            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
-            <solid android:color="@color/car_accent_press_fill" />
+            <solid android:color="@color/car_user_press_bg" />
         </shape>
     </item>
     <item android:state_focused="true">
         <shape>
             <corners android:radius="10mm" />
-            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
+            <stroke android:width="2mm" android:color="@color/color_FFFFFF" />
             <solid android:color="@color/color_6C3D3D3D" />
         </shape>
     </item>
     <item android:state_selected="true">
         <shape>
             <corners android:radius="10mm" />
-            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
-            <solid android:color="@color/car_accent_fill" />
+            <solid android:color="@color/color_BD0CADE2" />
         </shape>
     </item>
     <item>
         <shape>
             <corners android:radius="10mm" />
-            <stroke android:width="1mm" android:color="@color/car_tile_stroke" />
             <solid android:color="@color/color_6C3D3D3D" />
         </shape>
     </item>

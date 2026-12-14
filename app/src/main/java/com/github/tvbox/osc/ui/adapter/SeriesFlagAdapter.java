@@ -28,15 +28,9 @@ public class SeriesFlagAdapter extends BaseQuickAdapter<VodInfo.VodSeriesFlag, B
         TextView tvSeries = helper.getView(R.id.tvSeriesFlag);
         View select = helper.getView(R.id.tvSeriesFlagSelect);
         helper.itemView.setSelected(item.selected);
-        if (item.selected) {
-            select.setVisibility(View.VISIBLE);
-            tvSeries.setTextColor(mContext.getResources().getColor(R.color.color_02F8E1));
-            tvSeries.setTypeface(null, Typeface.BOLD);
-        } else {
-            select.setVisibility(View.GONE);
-            tvSeries.setTextColor(Color.WHITE);
-            tvSeries.setTypeface(null, Typeface.NORMAL);
-        }
+        select.setVisibility(item.selected ? View.VISIBLE : View.GONE);
+        tvSeries.setTextColor(Color.WHITE);
+        tvSeries.setTypeface(null, item.selected ? Typeface.BOLD : Typeface.NORMAL);
         helper.setText(R.id.tvSeriesFlag, item.name);
         View mSeriesGroupTv = ((Activity) helper.itemView.getContext()).findViewById(R.id.mSeriesGroupTv);
         View mGridViewQuality = ((Activity) helper.itemView.getContext()).findViewById(R.id.mGridViewQuality);

@@ -4,7 +4,6 @@
         <shape>
             <corners android:radius="@dimen/vs_20" />
             <solid android:color="@color/car_play_bg_pressed" />
-            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
         </shape>
     </item>
     <item android:state_focused="true">
@@ -12,13 +11,6 @@
             <corners android:radius="@dimen/vs_20" />
             <solid android:color="@color/color_FF5F00" />
             <stroke android:width="2mm" android:color="@android:color/white" />
-        </shape>
-    </item>
-    <item android:state_selected="true">
-        <shape>
-            <corners android:radius="@dimen/vs_20" />
-            <solid android:color="@color/car_accent_fill" />
-            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
         </shape>
     </item>
     <item>

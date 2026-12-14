@@ -42,7 +42,7 @@
             android:focusableInTouchMode="false"
             android:gravity="center"
             android:text="点击卡片即可删除"
-            android:textColor="@color/color_02F8E1"
+            android:textColor="@color/car_text_secondary"
             android:textSize="@dimen/ts_22"
             android:visibility="gone"
             tools:ignore="InOrMmUsage" />
@@ -53,7 +53,7 @@
             android:layout_height="46mm"
             android:layout_marginStart="@dimen/vs_8"
             android:layout_marginEnd="@dimen/vs_12"
-            android:background="@drawable/button_danmu_setting"
+            android:background="@drawable/shape_user_focus"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
@@ -63,14 +63,13 @@
             android:text="管理"
             android:textColor="@android:color/white"
             android:textSize="@dimen/ts_22"
-            android:textStyle="bold"
             tools:ignore="InOrMmUsage" />
 
         <TextView
             android:id="@+id/tvClear"
             android:layout_width="wrap_content"
             android:layout_height="46mm"
-            android:background="@drawable/button_danmu_setting"
+            android:background="@drawable/shape_user_focus"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"

@@ -30,13 +30,8 @@ public class SeriesAdapter extends BaseQuickAdapter<VodInfo.VodSeries, BaseViewH
     protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
         TextView tvSeries = helper.getView(R.id.tvSeries);
         helper.itemView.setSelected(item.selected);
-        if (item.selected) {
-            tvSeries.setTextColor(mContext.getResources().getColor(R.color.color_02F8E1));
-            tvSeries.setTypeface(null, Typeface.BOLD);
-        } else {
-            tvSeries.setTextColor(Color.WHITE);
-            tvSeries.setTypeface(null, Typeface.NORMAL);
-        }
+        tvSeries.setTextColor(Color.WHITE);
+        tvSeries.setTypeface(null, item.selected ? Typeface.BOLD : Typeface.NORMAL);
         helper.setText(R.id.tvSeries, item.name);
 
         if (getData().size() == 1 && helper.getLayoutPosition() == 0) {

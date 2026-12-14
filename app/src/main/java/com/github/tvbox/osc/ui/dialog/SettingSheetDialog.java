@@ -73,9 +73,9 @@ class SettingSheetDialog extends BaseDialog {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         int topMargin = rows.getChildCount() > 0
-                ? getContext().getResources().getDimensionPixelSize(R.dimen.vs_18)
-                : getContext().getResources().getDimensionPixelSize(R.dimen.vs_4);
-        int bottomMargin = getContext().getResources().getDimensionPixelSize(R.dimen.vs_4);
+                ? getContext().getResources().getDimensionPixelSize(R.dimen.vs_14)
+                : getContext().getResources().getDimensionPixelSize(R.dimen.vs_2);
+        int bottomMargin = getContext().getResources().getDimensionPixelSize(R.dimen.vs_2);
         int sidePadding = getContext().getResources().getDimensionPixelSize(R.dimen.vs_6);
         lp.topMargin = topMargin;
         lp.bottomMargin = bottomMargin;
@@ -84,8 +84,8 @@ class SettingSheetDialog extends BaseDialog {
         header.setText(headerTitle);
         header.setTextColor(ContextCompat.getColor(getContext(), R.color.car_section_header));
         header.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-                getContext().getResources().getDimension(R.dimen.ts_18));
-        header.setTypeface(Typeface.DEFAULT_BOLD);
+                getContext().getResources().getDimension(R.dimen.ts_16));
+        header.setTypeface(Typeface.DEFAULT);
         header.setFocusable(false);
         header.setClickable(false);
         rows.addView(header);
@@ -104,12 +104,7 @@ class SettingSheetDialog extends BaseDialog {
         ((TextView) row.findViewById(R.id.name)).setText(name);
         TextView descView = row.findViewById(R.id.description);
         if (descView != null) {
-            if (!TextUtils.isEmpty(description)) {
-                descView.setText(description);
-                descView.setVisibility(View.VISIBLE);
-            } else {
-                descView.setVisibility(View.GONE);
-            }
+            descView.setVisibility(View.GONE);
         }
         TextView valueView = row.findViewById(R.id.value);
         updateRowValue(valueView, value);
@@ -131,15 +126,12 @@ class SettingSheetDialog extends BaseDialog {
         return valueView;
     }
 
-    /** 原地更新行右侧状态文案，并根据开启/关闭语义着青色或次要灰白。 */
+    /** 原地更新行右侧状态文案，保持沉稳纯白/柔和灰白对比。 */
     protected void updateRowValue(TextView valueView, String value) {
         if (valueView == null) return;
         String text = value == null ? "" : value;
         valueView.setText(text);
-        if (isActiveValue(text)) {
-            valueView.setTextColor(ContextCompat.getColor(getContext(), R.color.car_accent));
-            valueView.setTypeface(Typeface.DEFAULT_BOLD);
-        } else if (isMutedValue(text)) {
+        if (isMutedValue(text)) {
             valueView.setTextColor(ContextCompat.getColor(getContext(), R.color.car_text_muted));
             valueView.setTypeface(Typeface.DEFAULT);
         } else {
@@ -219,8 +211,7 @@ class SettingSheetDialog extends BaseDialog {
         void setSelected(boolean selected) {
             row.setSelected(selected);
             name.setText(selected ? "✓ " + label : label);
-            name.setTextColor(ContextCompat.getColor(row.getContext(),
-                    selected ? R.color.car_accent : R.color.dialog_text_primary));
+            name.setTextColor(ContextCompat.getColor(row.getContext(), R.color.dialog_text_primary));
             name.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
     }

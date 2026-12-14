@@ -473,7 +473,7 @@ public class VodController extends BaseController {
         boolean show = !previewMode && mStatsExpanded && isBottomVisible();
         if (mStatsChip != null) {
             mStatsChip.setSelected(mStatsExpanded);
-            mStatsChip.setTextColor(mStatsExpanded ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mStatsChip.setTextColor(Color.WHITE);
         }
         if (mStatsDetailRow != null) {
             mStatsDetailRow.setVisibility(show ? VISIBLE : GONE);
@@ -505,7 +505,7 @@ public class VodController extends BaseController {
         if (mMoreBtn != null) {
             mMoreBtn.setSelected(mMoreExpanded);
             mMoreBtn.setText(mMoreExpanded ? "收起" : "更多…");
-            mMoreBtn.setTextColor(mMoreExpanded ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mMoreBtn.setTextColor(Color.WHITE);
         }
     }
 
@@ -514,7 +514,7 @@ public class VodController extends BaseController {
         boolean playing = mControlWrapper != null && mControlWrapper.isPlaying();
         mPlayToggleBtn.setText(playing ? "暂停" : "播放");
         mPlayToggleBtn.setSelected(!playing);
-        mPlayToggleBtn.setTextColor(!playing ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+        mPlayToggleBtn.setTextColor(Color.WHITE);
     }
 
     public void setLineInfo(String lineName, int lineCount) {
@@ -583,13 +583,13 @@ public class VodController extends BaseController {
                     : mode == VideoEnhancePreset.ANIME_DAY ? "滤镜·日间" : "滤镜关";
             mCarVideoBtn.setText(label);
             mCarVideoBtn.setSelected(enabled);
-            mCarVideoBtn.setTextColor(enabled ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mCarVideoBtn.setTextColor(Color.WHITE);
         }
         if (mCarSrBtn != null) {
             boolean boostOn = CarEnhance.videoEnhanceBoostEnabled();
             mCarSrBtn.setText("超分补帧" + (boostOn ? "开" : "关"));
             mCarSrBtn.setSelected(boostOn);
-            mCarSrBtn.setTextColor(boostOn ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mCarSrBtn.setTextColor(Color.WHITE);
         }
         if (mCarInterpBtn != null) {
             mCarInterpBtn.setVisibility(GONE);
@@ -603,7 +603,7 @@ public class VodController extends BaseController {
             boolean audioOn = CarEnhance.audioEnhancementEnabled();
             mAudioCompareBtn.setText("智能音效" + (audioOn ? "开" : "关"));
             mAudioCompareBtn.setSelected(audioOn);
-            mAudioCompareBtn.setTextColor(audioOn ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mAudioCompareBtn.setTextColor(Color.WHITE);
         }
     }
 
@@ -1466,7 +1466,7 @@ public class VodController extends BaseController {
         net_play_speed.setVisibility(disPlay);
         mPlayPauseTime.setVisibility(disPlay);
         mScreenDisplay.setSelected(disPlay == VISIBLE);
-        mScreenDisplay.setTextColor(disPlay == VISIBLE ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+        mScreenDisplay.setTextColor(Color.WHITE);
         mScreenDisplay.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -1709,18 +1709,18 @@ public class VodController extends BaseController {
             int end = mPlayerConfig.getInt("et");
             mPlayerScaleBtn.setText(PlayerHelper.getScaleName(scaleType));
             mPlayerScaleBtn.setSelected(scaleType != 0);
-            mPlayerScaleBtn.setTextColor(scaleType != 0 ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerScaleBtn.setTextColor(Color.WHITE);
             mPlayerIJKBtn.setVisibility(GONE);
             mPlayerSpeedBtn.setText(speed + "x");
             boolean speedModified = Math.abs(speed - 1.0) > 0.01;
             mPlayerSpeedBtn.setSelected(speedModified);
-            mPlayerSpeedBtn.setTextColor(speedModified ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerSpeedBtn.setTextColor(Color.WHITE);
             mPlayerTimeStartBtn.setText(start == 0 ? "片头" : "片头 " + stringForTime(start * 1000));
             mPlayerTimeStartBtn.setSelected(start > 0);
-            mPlayerTimeStartBtn.setTextColor(start > 0 ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerTimeStartBtn.setTextColor(Color.WHITE);
             mPlayerTimeSkipBtn.setText(end == 0 ? "片尾" : "片尾 " + stringForTime(end * 1000));
             mPlayerTimeSkipBtn.setSelected(end > 0);
-            mPlayerTimeSkipBtn.setTextColor(end > 0 ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerTimeSkipBtn.setTextColor(Color.WHITE);
             mAudioTrackBtn.setVisibility(mAudioTrackCount > 1 ? VISIBLE : GONE);
             mVideoTrackBtn.setVisibility(mVideoTrackCount > 1 ? VISIBLE : GONE);
         } catch (JSONException e) {
@@ -2615,7 +2615,7 @@ public class VodController extends BaseController {
             fillPaint.setColor(Color.WHITE);
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeWidth(strokeWidth);
-            strokePaint.setColor(Color.parseColor("#02F8E1"));
+            strokePaint.setColor(Color.parseColor("#0CADE2"));
         }
 
         @Override

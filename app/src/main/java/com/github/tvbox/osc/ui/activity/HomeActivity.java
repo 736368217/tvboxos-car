@@ -80,8 +80,6 @@ public class HomeActivity extends BaseActivity {
     private LinearLayout contentLayout;
     private TextView tvDate;
     private TextView tvName;
-    private View btnTopSearch;
-    private View btnTopSetting;
     private TvRecyclerView mGridView;
     private NoScrollViewPager mViewPager;
     private SourceViewModel sourceViewModel;
@@ -189,8 +187,6 @@ public class HomeActivity extends BaseActivity {
         this.topLayout = findViewById(R.id.topLayout);
         this.tvDate = findViewById(R.id.tvDate);
         this.tvName = findViewById(R.id.tvName);
-        this.btnTopSearch = findViewById(R.id.btnTopSearch);
-        this.btnTopSetting = findViewById(R.id.btnTopSetting);
         this.contentLayout = findViewById(R.id.contentLayout);
         this.mGridView = findViewById(R.id.mGridView);
         this.mViewPager = findViewById(R.id.mViewPager);
@@ -277,18 +273,6 @@ public class HomeActivity extends BaseActivity {
                 return !((GridFragment) baseLazyFragment).isLoad();
             }
         });
-        if (btnTopSearch != null) {
-            btnTopSearch.setOnClickListener(v -> {
-                FastClickCheckUtil.check(v);
-                jumpActivity(SearchActivity.class);
-            });
-        }
-        if (btnTopSetting != null) {
-            btnTopSetting.setOnClickListener(v -> {
-                FastClickCheckUtil.check(v);
-                jumpActivity(SettingActivity.class);
-            });
-        }
         tvName.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -870,7 +854,7 @@ public class HomeActivity extends BaseActivity {
         if (tvName == null || tvDate == null) {
             return;
         }
-        tvName.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_24));
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_28));
         tvDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_24));
     }
 
@@ -1116,7 +1100,7 @@ public class HomeActivity extends BaseActivity {
             tvName.setText(label + " · 加载中…");
             tvName.setAlpha(0.75f);
         } else {
-            tvName.setText(label + " ▾");
+            tvName.setText(label);
             tvName.setAlpha(1.0f);
         }
     }

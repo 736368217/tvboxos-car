@@ -9,17 +9,22 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- 紧凑贴角状态条：保持不遮挡测试片顶部标题，无边框沉稳暗底 -->
     <TextView
         android:id="@+id/diagnostic_status"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
-        android:layout_margin="@dimen/vs_24"
-        android:background="@drawable/shape_danmu_setting_bg"
-        android:lineSpacingMultiplier="1.3"
-        android:padding="@dimen/vs_20"
+        android:layout_marginLeft="@dimen/vs_18"
+        android:layout_marginTop="@dimen/vs_12"
+        android:background="#B3181C24"
+        android:lineSpacingMultiplier="1.2"
+        android:paddingLeft="@dimen/vs_14"
+        android:paddingTop="@dimen/vs_8"
+        android:paddingRight="@dimen/vs_14"
+        android:paddingBottom="@dimen/vs_8"
         android:textColor="@color/dialog_text_primary"
-        android:textSize="@dimen/ts_20" />
+        android:textSize="@dimen/ts_16" />
 
     <TextView
         android:id="@+id/diagnostic_toggle"
@@ -27,17 +32,17 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginBottom="@dimen/vs_35"
-        android:background="@drawable/button_danmu_setting"
+        android:background="@drawable/button_dialog_main"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
-        android:minHeight="@dimen/vs_50"
+        android:minHeight="@dimen/vs_48"
         android:minWidth="@dimen/vs_220"
         android:paddingLeft="@dimen/vs_28"
-        android:paddingTop="@dimen/vs_14"
+        android:paddingTop="@dimen/vs_12"
         android:paddingRight="@dimen/vs_28"
-        android:paddingBottom="@dimen/vs_14"
+        android:paddingBottom="@dimen/vs_12"
         android:text="切换 增强 / 原声"
         android:textColor="@color/dialog_text_primary"
-        android:textSize="@dimen/ts_24" />
+        android:textSize="@dimen/ts_22" />
 </FrameLayout>
