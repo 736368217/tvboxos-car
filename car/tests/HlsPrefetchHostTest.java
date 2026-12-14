@@ -1,0 +1,125 @@
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+
+import xyz.doikki.videoplayer.exo.HlsVodPlaylistParser;
+
+/**
+ * Host JVM regression guard for r115 parallel HTTP/1.1 HLS segment prefetch & SmartMediaDns:
+ * - Verifies VOD playlist parsing (relative, root-relative, query params, absolute URLs).
+ * - Verifies master playlists, live streams (no ENDLIST/VOD), and BYTERANGE playlists safely bypass.
+ * - Verifies OkGoHelper builds a dedicated HTTP/1.1 multi-connection prefetch client with SmartMediaDns.
+ * - Verifies ExoMediaSourceHelper wires HlsPrefetchDataSource and ExoMediaPlayer closes sessions on reset/release.
+ */
+public final class HlsPrefetchHostTest {
+
+    private static int checks = 0;
+    private static final List<String> failures = new ArrayList<>();
+
+    public static void main(String[] args) throws Exception {
+        Path root = Paths.get(args.length > 0 ? args[0] : ".");
+
+        // 1. Live VOD playlist parser (real akua.girigirilove.com format)
+        String vodM3u8 = "#EXTM3U\n"
+                + "#EXT-X-VERSION:3\n"
+                + "#EXT-X-TARGETDURATION:10\n"
+                + "#EXT-X-MEDIA-SEQUENCE:0\n"
+                + "#EXTINF:3.003200,\n"
+                + "0000.ts\n"
+                + "#EXTINF:3.003200,\n"
+                + "0001.ts?token=abc\n"
+                + "#EXTINF:8.175378,\n"
+                + "/zijian/0002.ts\n"
+                + "#EXTINF:7.424578,\n"
+                + "https://cdn2.example.com/0003.ts\n"
+                + "#EXT-X-ENDLIST\n";
+        List<String> segs = HlsVodPlaylistParser.parseVodMediaPlaylist(
+                "https://akua.girigirilove.com/zijian/oldanime/2026/07/cht/Test/10/playlist.m3u8", vodM3u8);
+        check(segs.size() == 4, "VOD playlist should resolve 4 segments, got " + segs.size());
+        check("https://akua.girigirilove.com/zijian/oldanime/2026/07/cht/Test/10/0000.ts".equals(segs.get(0)),
+                "relative segment resolution");
+        check("https://akua.girigirilove.com/zijian/oldanime/2026/07/cht/Test/10/0001.ts?token=abc".equals(segs.get(1)),
+                "query parameter preservation");
+        check("https://akua.girigirilove.com/zijian/0002.ts".equals(segs.get(2)),
+                "root-relative segment resolution");
+        check("https://cdn2.example.com/0003.ts".equals(segs.get(3)),
+                "absolute segment URL preservation");
+
+        // 2. Master playlist must bypass
+        String masterM3u8 = "#EXTM3U\n"
+                + "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080\n"
+                + "1080p/index.m3u8\n";
+        check(HlsVodPlaylistParser.parseVodMediaPlaylist("https://a.example/master.m3u8", masterM3u8).isEmpty(),
+                "master playlist must return empty (bypass)");
+
+        // 3. Live playlist (no ENDLIST, no VOD type) must bypass
+        String liveM3u8 = "#EXTM3U\n"
+                + "#EXT-X-VERSION:3\n"
+                + "#EXTINF:4.0,\n1.ts\n#EXTINF:4.0,\n2.ts\n#EXTINF:4.0,\n3.ts\n#EXTINF:4.0,\n4.ts\n";
+        check(HlsVodPlaylistParser.parseVodMediaPlaylist("https://live.example/ch1.m3u8", liveM3u8).isEmpty(),
+                "live playlist without ENDLIST/VOD must bypass");
+
+        // 4. BYTERANGE playlist must bypass
+        String byteRangeM3u8 = "#EXTM3U\n"
+                + "#EXT-X-VERSION:4\n"
+                + "#EXT-X-BYTERANGE:1000@0\n"
+                + "#EXTINF:4.0,\nseg.mp4\n#EXTINF:4.0,\nseg.mp4\n#EXTINF:4.0,\nseg.mp4\n#EXTINF:4.0,\nseg.mp4\n"
+                + "#EXT-X-ENDLIST\n";
+        check(HlsVodPlaylistParser.parseVodMediaPlaylist("https://vod.example/br.m3u8", byteRangeM3u8).isEmpty(),
+                "BYTERANGE playlist must bypass");
+
+        // 5. VOD tag without ENDLIST is accepted
+        String vodTagOnly = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+                + "#EXTINF:4.0,\n0.ts\n#EXTINF:4.0,\n1.ts\n#EXTINF:4.0,\n2.ts\n#EXTINF:4.0,\n3.ts\n";
+        check(HlsVodPlaylistParser.parseVodMediaPlaylist("https://vod.example/v.m3u8", vodTagOnly).size() == 4,
+                "PLAYLIST-TYPE:VOD should be accepted");
+
+        // 6. Wiring invariants across OkGoHelper, ExoMediaSourceHelper, ExoMediaPlayer, HlsPrefetchEngine, SmartMediaDns
+        String okGo = read(root.resolve("app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java"));
+        String helper = read(root.resolve("player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaSourceHelper.java"));
+        String player = read(root.resolve("player/src/main/java/xyz/doikki/videoplayer/exo/ExoMediaPlayer.java"));
+        String engine = read(root.resolve("player/src/main/java/xyz/doikki/videoplayer/exo/HlsPrefetchEngine.java"));
+        String dns = read(root.resolve("player/src/main/java/xyz/doikki/videoplayer/exo/SmartMediaDns.java"));
+
+        check(okGo.contains("Protocol.HTTP_1_1"),
+                "OkGoHelper prefetch client must force HTTP/1.1 to open independent TCP connections");
+        check(okGo.contains("SmartMediaDns"),
+                "OkGoHelper must install SmartMediaDns on media clients");
+        check(okGo.contains("setPrefetchClient(prefetchClient)"),
+                "OkGoHelper must register prefetchClient on ExoMediaSourceHelper");
+        check(helper.contains("new HlsPrefetchDataSource.Factory("),
+                "ExoMediaSourceHelper must wrap HLS DataSource with HlsPrefetchDataSource");
+        check(helper.contains("ExoTransferSpeedTracker.get().recordBytes("),
+                "HLS prefetch workers must feed real network bytes to ExoTransferSpeedTracker");
+        check(helper.contains("closeActivePrefetch()"),
+                "ExoMediaSourceHelper must expose and call closeActivePrefetch()");
+        check(player.contains("mMediaSourceHelper.closeActivePrefetch()"),
+                "ExoMediaPlayer must close active HLS prefetch on reset/release");
+        check(engine.contains("DEFAULT_MAX_CACHE_BYTES = 24L * 1024L * 1024L"),
+                "HlsPrefetchEngine must enforce 24 MiB RAM cache ceiling");
+        check(engine.contains("runHedgeDownload("),
+                "HlsPrefetchEngine must support straggler hedging");
+        check(dns.contains("FAILURE_COOLDOWN_MS") && dns.contains("Inet4Address"),
+                "SmartMediaDns must prefer IPv4 and apply failure cooldown");
+
+        if (failures.isEmpty()) {
+            System.out.println("HlsPrefetchHostTest PASS (" + checks + " checks)");
+        } else {
+            for (String f : failures) System.out.println("FAIL: " + f);
+            throw new AssertionError(failures.size() + " of " + checks + " checks failed");
+        }
+    }
+
+    private static String read(Path path) throws IOException {
+        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+    }
+
+    private static void check(boolean condition, String message) {
+        checks++;
+        if (!condition) failures.add(message);
+    }
+}

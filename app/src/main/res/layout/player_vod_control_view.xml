@@ -804,6 +804,8 @@
                     android:id="@+id/play_more"
                     android:layout_width="wrap_content"
                     android:layout_height="44mm"
+                    android:layout_marginEnd="@dimen/vs_10"
+                    android:layout_marginRight="@dimen/vs_10"
                     android:background="@drawable/button_player_pill"
                     android:focusable="true"
                     android:gravity="center"

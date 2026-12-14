@@ -911,6 +911,42 @@ public class VodController extends BaseController {
         mTopRoot1 = findViewById(R.id.tv_top_l_container);
         mTopRoot2 = findViewById(R.id.tv_top_r_container);
         mPlayBtnGroup = findViewById(R.id.play_btn_group);
+        if (mPlayBtnGroup != null) {
+            // 远端 spider.jar 可能动态向 play_btn_group 注入按钮（如「弹幕搜索」），
+            // 这里统一对齐高度、居中、内边距与间距，避免与「更多…」错位重叠。
+            mPlayBtnGroup.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener() {
+                @Override
+                public void onChildViewAdded(View parent, View child) {
+                    if (child instanceof TextView) {
+                        TextView tv = (TextView) child;
+                        int h = AutoSizeUtils.mm2px(getContext(), 44);
+                        int padX = getResources().getDimensionPixelSize(R.dimen.vs_18);
+                        int gap = getResources().getDimensionPixelSize(R.dimen.vs_10);
+                        android.view.ViewGroup.LayoutParams rawLp = tv.getLayoutParams();
+                        LinearLayout.LayoutParams lp = rawLp instanceof LinearLayout.LayoutParams
+                                ? (LinearLayout.LayoutParams) rawLp
+                                : new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, h);
+                        lp.height = h;
+                        lp.gravity = android.view.Gravity.CENTER_VERTICAL;
+                        lp.setMarginStart(0);
+                        lp.setMarginEnd(gap);
+                        lp.leftMargin = 0;
+                        lp.rightMargin = gap;
+                        tv.setLayoutParams(lp);
+                        tv.setGravity(android.view.Gravity.CENTER);
+                        tv.setPadding(padX, 0, padX, 0);
+                        tv.setSingleLine(true);
+                        tv.setBackgroundResource(R.drawable.button_player_pill);
+                        tv.setTextColor(Color.WHITE);
+                        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, getResources().getDimension(R.dimen.ts_20));
+                    }
+                }
+
+                @Override
+                public void onChildViewRemoved(View parent, View child) {
+                }
+            });
+        }
         mPrimaryScroll = findViewById(R.id.play_primary_scroll);
         mMorePanel = findViewById(R.id.play_more_panel);
         mPlayToggleBtn = findViewById(R.id.play_toggle);

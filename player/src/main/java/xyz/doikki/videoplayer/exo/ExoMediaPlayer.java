@@ -171,6 +171,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void reset() {
+        if (mMediaSourceHelper != null) {
+            mMediaSourceHelper.closeActivePrefetch();
+        }
         if (mInternalPlayer != null) {
             mInternalPlayer.stop();
             mInternalPlayer.clearMediaItems();
@@ -209,6 +212,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void release() {
+        if (mMediaSourceHelper != null) {
+            mMediaSourceHelper.closeActivePrefetch();
+        }
         if (mInternalPlayer != null) {
             mInternalPlayer.removeListener(this);
             mInternalPlayer.release();

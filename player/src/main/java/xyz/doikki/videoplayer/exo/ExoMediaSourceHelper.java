@@ -3,6 +3,7 @@ package xyz.doikki.videoplayer.exo;
 import android.content.Context;
 import android.net.Uri;
 import android.text.TextUtils;
+import android.util.Log;
 
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.MediaItem;
@@ -33,7 +34,11 @@ public final class ExoMediaSourceHelper {
     private final Context mAppContext;
     private Cache mCache;
     private volatile OkHttpClient mClient;
+    private volatile OkHttpClient mPrefetchClient;
     private volatile OkHttpClient mFallbackClient;
+    private volatile OkHttpClient mFallbackPrefetchClient;
+    private final Object mPrefetchLock = new Object();
+    private HlsPrefetchEngine mActivePrefetchEngine;
 
     private ExoMediaSourceHelper(Context context) {
         mAppContext = context.getApplicationContext();
@@ -52,6 +57,23 @@ public final class ExoMediaSourceHelper {
 
     public void setOkClient(OkHttpClient client) {
         mClient = client;
+    }
+
+    /** Dedicated HTTP/1.1 multi-connection client for parallel HLS segment prefetching. */
+    public void setPrefetchClient(OkHttpClient client) {
+        mPrefetchClient = client;
+    }
+
+    /** Closes and frees any active HLS prefetch session (called on reset/release/new source). */
+    public void closeActivePrefetch() {
+        HlsPrefetchEngine prev;
+        synchronized (mPrefetchLock) {
+            prev = mActivePrefetchEngine;
+            mActivePrefetchEngine = null;
+        }
+        if (prev != null) {
+            prev.close();
+        }
     }
 
     public MediaSource getMediaSource(String uri) {
@@ -82,12 +104,30 @@ public final class ExoMediaSourceHelper {
         } else if ("rtsp".equals(contentUri.getScheme())) {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
+        closeActivePrefetch();
         OkHttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
+        DataSource.Factory baseUpstreamFactory = httpFactory;
+        if (contentType == C.TYPE_HLS && isHttpScheme(contentUri)) {
+            HlsPrefetchEngine engine = new HlsPrefetchEngine(
+                    getOrCreatePrefetchClient(),
+                    bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes, System.currentTimeMillis()),
+                    msg -> Log.i("HlsPrefetch", msg));
+            synchronized (mPrefetchLock) {
+                if (mActivePrefetchEngine != null) {
+                    mActivePrefetchEngine.close();
+                }
+                mActivePrefetchEngine = engine;
+            }
+            String userAgent = extractUserAgent(headers);
+            Map<String, String> cleanHeaders = extractRequestHeaders(headers);
+            baseUpstreamFactory = new HlsPrefetchDataSource.Factory(
+                    httpFactory, engine, uri, userAgent, cleanHeaders);
+        }
         DataSource.Factory factory;
         if (isCache) {
-            factory = getCacheDataSourceFactory(httpFactory);
+            factory = getCacheDataSourceFactory(baseUpstreamFactory);
         } else {
-            factory = getDataSourceFactory(httpFactory);
+            factory = getDataSourceFactory(baseUpstreamFactory);
         }
         switch (contentType) {
             case C.TYPE_DASH:
@@ -169,13 +209,13 @@ public final class ExoMediaSourceHelper {
                 || path.endsWith(".amr");
     }
 
-    private DataSource.Factory getCacheDataSourceFactory(OkHttpDataSource.Factory httpFactory) {
+    private DataSource.Factory getCacheDataSourceFactory(DataSource.Factory upstreamFactory) {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory(httpFactory))
+                .setUpstreamDataSourceFactory(getDataSourceFactory(upstreamFactory))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -199,8 +239,63 @@ public final class ExoMediaSourceHelper {
      *
      * @return A new DataSource factory.
      */
-    private DataSource.Factory getDataSourceFactory(OkHttpDataSource.Factory httpFactory) {
-        return new com.google.android.exoplayer2.upstream.DefaultDataSourceFactory(mAppContext, httpFactory);
+    private DataSource.Factory getDataSourceFactory(DataSource.Factory upstreamFactory) {
+        return new com.google.android.exoplayer2.upstream.DefaultDataSourceFactory(mAppContext, upstreamFactory);
+    }
+
+    private static boolean isHttpScheme(Uri uri) {
+        if (uri == null || uri.getScheme() == null) return false;
+        String s = uri.getScheme().toLowerCase();
+        return "http".equals(s) || "https".equals(s);
+    }
+
+    private OkHttpClient getOrCreatePrefetchClient() {
+        OkHttpClient client = mPrefetchClient;
+        if (client != null) return client;
+        OkHttpClient fallback = mFallbackPrefetchClient;
+        if (fallback == null) {
+            synchronized (this) {
+                fallback = mFallbackPrefetchClient;
+                if (fallback == null) {
+                    okhttp3.Dispatcher dispatcher = new okhttp3.Dispatcher();
+                    dispatcher.setMaxRequests(16);
+                    dispatcher.setMaxRequestsPerHost(8);
+                    SmartMediaDns smartDns = new SmartMediaDns(okhttp3.Dns.SYSTEM);
+                    fallback = getOrCreateClient().newBuilder()
+                            .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
+                            .connectionPool(new okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
+                            .dispatcher(dispatcher)
+                            .dns(smartDns)
+                            .eventListenerFactory(smartDns.createEventListenerFactory())
+                            .build();
+                    mFallbackPrefetchClient = fallback;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static String extractUserAgent(Map<String, String> headers) {
+        if (headers == null) return null;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if ("User-Agent".equalsIgnoreCase(entry.getKey()) && !TextUtils.isEmpty(entry.getValue())) {
+                return entry.getValue().trim();
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, String> extractRequestHeaders(Map<String, String> headers) {
+        Map<String, String> out = new HashMap<>();
+        if (headers == null) return out;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (TextUtils.isEmpty(key) || TextUtils.isEmpty(value)) continue;
+            if (HEADER_FORMAT.equalsIgnoreCase(key) || "User-Agent".equalsIgnoreCase(key)) continue;
+            out.put(key, value.trim());
+        }
+        return out;
     }
 
     private OkHttpClient getOrCreateClient() {

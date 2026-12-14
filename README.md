@@ -33,7 +33,7 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 
 主机测试和 B01 Release 构建是日常门禁。不要再运行 12 变体矩阵，也不要为上游未纳入的设备兼容问题扩大本项目范围。Lint 的现存非阻断配置仍需审阅实际结果，命令退出 0 不表示零告警。
 
-设备验收要求见 [MuMu 与真车规范](car/handover/MUMU-VERIFICATION-SPEC.md)。MuMu API 35 只是功能代理环境；真车 API 32 的安装、OEM 窗口/后台策略和主观听感，只有实际车机证据才能确认。
+设备验收要求见 [MuMu 与真车规范](car/handover/MUMU-VERIFICATION-SPEC.md)。每次设备验收必须导入车主自维护订阅 `https://raw.githubusercontent.com/736368217/tvbox/refs/heads/123/xiaosa/api.json`，重点实测首站「爱动漫」真实列表、详情与全屏起播（含视频尺寸、递增进度与真实网速日志），禁止跳过实播。MuMu API 35 只是功能代理环境；真车 API 32 的安装、OEM 窗口/后台策略和主观听感，只有实际车机证据才能确认。
 播放栏提供「智能音效开/关」（开=V8 轻声保护+舱内底噪自适应，关=原始声音直通），滤镜提供「原画 / 动漫暗光 / 动漫日间」。详见 [r110 智能音效与切窗恢复](car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md)。
 
 ## 应用内更新
