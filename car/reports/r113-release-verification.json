@@ -1,0 +1,44 @@
+{
+  "version": "3.1.0-car.7-r113",
+  "versionCode": 85,
+  "sourceCommit": "e001a061c58731ee25bfbb64fc53b435a961bf8b",
+  "apk": {
+    "bytes": 64898022,
+    "sha256": "269c4aabc66018081d7c0a85a5ae131644e2ef20f1b1a4156077a8228166dd07",
+    "signerSha256": "2feb63c511cd725795cadc8fa890f9cbc754fe59c0bbfe0787ac33f94f44fa9c"
+  },
+  "hostTests": "ALL_HOST_TESTS_PASS (35/35 suites + javac, including 5 new r113 stability/concurrency suites)",
+  "b01ApkGate": "B01_APK_PASS minSdk=32 abi=arm64-v8a",
+  "device": {
+    "instance": "vm0",
+    "androidVersion": "15",
+    "installedSha256": "269c4aabc66018081d7c0a85a5ae131644e2ef20f1b1a4156077a8228166dd07",
+    "installedVersionCode": 85,
+    "displayGate": "CAR_DISPLAY_PASS",
+    "visualVerification": "6 full-window 2880x1620 before/after screenshots inspected (Home, Settings, Advanced Settings, Search, History, AudioDiagnostic); zero clipping/overlap",
+    "settingsAndAdvancedUi": "Settings grouped with 4 dead B01 rows hidden; Advanced Settings shows section headers, row descriptions, cyan ON state, Smart Audio preserved, no retired speed/EQ rows",
+    "runtimeLogcat": "0 crashes, 0 FATAL, 0 ANR, 0 VerifyError, 0 RecyclerView No adapter attached; modern AudioFocusRequest(MEDIA/MOVIE) + V8 <-> ORIGINAL bypass toggle verified",
+    "cleanup": {
+      "displayRestored": true,
+      "leaseReleased": true
+    },
+    "boundary": "MuMu vm0 has no active video subscription (Douban-only mode), so live DetailActivity/VodController stream UI and real B01 (API 32) touch/audio behavior require real-car verification."
+  },
+  "r2": {
+    "latest": "https://dl.736.de5.net/tvboxos-car-2880/latest.json",
+    "history": "https://dl.736.de5.net/tvboxos-car-2880/history/3.1.0-car.7-r113.json",
+    "apk": "https://dl.736.de5.net/tvboxos-car-2880/TVBox-Original-Feature-3.1.0-car.7-r113.apk",
+    "bytes": 64898022,
+    "sha256": "269c4aabc66018081d7c0a85a5ae131644e2ef20f1b1a4156077a8228166dd07",
+    "publishedAt": "2026-12-14T07:18:11Z",
+    "readback": "latest.json version/versionCode/size/sha256 + HEAD 200 Content-Length=64898022 verified"
+  },
+  "github": {
+    "release": "https://github.com/736368217/tvboxos-car-2880/releases/tag/v3.1.0-car.7-r113",
+    "asset": "TVBox-Original-Feature-3.1.0-car.7-r113.apk",
+    "sidecar": "TVBox-Original-Feature-3.1.0-car.7-r113.apk.sha256",
+    "bytes": 64898022,
+    "digest": "sha256:269c4aabc66018081d7c0a85a5ae131644e2ef20f1b1a4156077a8228166dd07",
+    "readback": "gh release view digest and size verified"
+  }
+}

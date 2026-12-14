@@ -22,4 +22,4 @@
 
 ## 当前状态
 
-2026-12-12：当前已发布 **3.1.0-car.7-r112 / versionCode 84**（代码提交 `e31939f5`，最终包 SHA `3f8d8ab4…`）。本轮基于 12-10/12-11 两日实车高速底噪与限幅率数据：强化高速抗路噪掩蔽（高速目标 `+2.4 dB`、`<250 Hz` 轻切 `-2.5 dB` 腾净空、新增 `2.4 kHz` 高速清晰度提拉 `+2.2 dB`、中置人声 `1.5→2.5 dB`，驻车零变化），将 `CabinNoiseEstimator` 改为 80 槽/20 百分位敏捷窗消除上高架滞后，并移除设置页中失效的车速检测行与 `VehicleSpeedMonitor`。实现与验收边界见 `car/handover/R112-HIGHWAY-ANTIMASKING-V8-RETIRE-SPEED-RELEASE.md`。
+2026-12-14：当前已发布 **3.1.0-car.7-r113 / versionCode 85**（代码提交 `e001a061`，最终包 SHA `269c4aab…`）。本轮完成 B01 车机全链路 UX/HMI 与稳定性升级：统一 9 组核心选择器 `state_pressed`/`state_selected` 青色触控反馈与深色主题，重构设置/高级设置分组与弹窗热区并提升字幕默认字号至 64px；重构首页常驻顶栏（站源切换胶囊 + 搜索/设置快捷入口）、现代 `centerCrop` 海报卡、触控搜索（默认折叠字母键盘）及历史/收藏管理与空态；升级全屏播放双层车机控制栏、48mm 触控进度条、卡顿一键换线与详情页层级；加固封面 28 MiB 异步缓存、Room WAL、DiagLog 读写/上传解耦、CabinAudioRecorder 持久化探测配置、SourceViewModel 有界线程池及 GL 渲染上下文保护（保留单键「智能音效」与既有音频动态契约）。实现与验收边界见 `car/handover/R113-CAR-UX-HMI-STABILITY-OVERHAUL-RELEASE.md`。
