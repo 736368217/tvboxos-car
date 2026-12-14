@@ -8,6 +8,7 @@ import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Surface;
@@ -19,6 +20,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -38,9 +40,29 @@ import xyz.doikki.videoplayer.player.AbstractPlayer;
 public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, GLSurfaceView.Renderer,
         SurfaceTexture.OnFrameAvailableListener {
     private static final String TAG = "GlEnhance";
+    private static final boolean DEBUG_GPU_TIMING = Log.isLoggable(TAG, Log.VERBOSE);
     private static final long OUTPUT_INTERVAL_NS = 16_666_667L;
     private static final long RELEASE_RETRY_DELAY_MS = 50L;
     private static final long BIND_TIMEOUT_MS = 5_000L;
+    /** 独立帧到达回调线程：避免 24–60 fps onFrameAvailable 唤醒主线程。 */
+    private static volatile Handler sFrameCallbackHandler;
+
+    private static Handler frameCallbackHandler() {
+        Handler h = sFrameCallbackHandler;
+        if (h == null) {
+            synchronized (GlEnhanceRenderView.class) {
+                h = sFrameCallbackHandler;
+                if (h == null) {
+                    HandlerThread thread = new HandlerThread("gl-enhance-frame");
+                    thread.setDaemon(true);
+                    thread.start();
+                    h = new Handler(thread.getLooper());
+                    sFrameCallbackHandler = h;
+                }
+            }
+        }
+        return h;
+    }
     private final MeasureHelper mMeasureHelper = new MeasureHelper();
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final AtomicBoolean mFrameAvailable = new AtomicBoolean();
@@ -107,16 +129,19 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private long mLastOutputNs, mStatsStartNs, mStatsSource, mStatsOutput, mStatsMixed;
     private boolean mLoggedSr, mLastSrActive;
     private int mDrawErrors;
-    /** 新档位管线（4 帧 ring + 新 shader）是否可用；不可用时自动走回原 2 帧基线管线。 */
+    /** 新档位管线（4 帧 ring + 新 shader）是否可用；按需懒编译，不可用时自动走回原 2 帧基线管线。 */
     private boolean mTierPipelineOk;
-    /** 方案 v2.0 原版多 Pass 程序与中间目标。 */
+    private boolean mTierShadersAttempted;
+    /** 方案 v2.0 原版多 Pass 程序与中间目标（按需懒编译）。 */
     private int mCubicProgram, mFlowEstProgram, mFlowWarpProgram, mEasuProgram, mRcasProgram;
     private boolean mDocPipelineOk;
+    private boolean mDocShadersAttempted;
     private int mFlowFbo, mFlowTexture;
     private int mDstFbo, mDstTexture, mDstW, mDstH;
-    /** 超分 3 档：ACNet 多 Pass 模型 + 亮度/色度合成程序。 */
+    /** 超分 3 档：ACNet 多 Pass 模型 + 亮度/色度合成程序（按需懒编译）。 */
     private MpvHookPipeline mAnimePipeline;
     private int mAnimeCompositeProgram, mAnimeLumaProgram;
+    private boolean mAnimeShadersAttempted;
     /** 喂给 ACNet 的亮度平面（源分辨率）。 */
     private int mSrcLumaFbo, mSrcLumaTexture, mSrcLumaW, mSrcLumaH;
     private boolean mAnimeTried;
@@ -191,10 +216,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                     } else {
                         Log.e(TAG, "PRODUCER_PRESERVE_FAILED pbuffer current error=" + egl.eglGetError());
                         // Names belonged to this dying context, never delete them in its successor.
-                        mOesTexture = mColourProgram = mOutputProgram = 0;
-                        mFbos[0] = mFbos[1] = mFrameTextures[0] = mFrameTextures[1] = 0;
-                        mFboWidth = mFboHeight = 0;
-                        mHasFrame = mHasPrevious = mFboHasFrame = false;
+                        resetAllGlHandlesAfterContextLoss();
                     }
                 }
             } finally {
@@ -577,6 +599,48 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         cRgb = GLES20.glGetUniformLocation(mColourProgram, "uRgb");
         GLES20.glUseProgram(mColourProgram);
         GLES20.glUniform1i(GLES20.glGetUniformLocation(mColourProgram, "uTexture"), 0);
+        // 原 2 帧基线管线：首帧只编译基础色域 + 基线输出 2 个程序；2/3 档 shader 按需懒编译。
+        mOutputProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoShaders.OUTPUT_FRAGMENT);
+        if (mOutputProgram != 0) {
+            oPosition = GLES20.glGetAttribLocation(mOutputProgram, "aPosition");
+            oCoordinate = GLES20.glGetAttribLocation(mOutputProgram, "aTexCoord");
+            oViewport = GLES20.glGetUniformLocation(mOutputProgram, "uViewportInfo");
+            oParams = GLES20.glGetUniformLocation(mOutputProgram, "uParams");
+            GLES20.glUseProgram(mOutputProgram);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mOutputProgram, "uCurrFrameTex"), 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mOutputProgram, "uPrevFrameTex"), 1);
+        }
+        mTierPipelineOk = false;
+        mTierShadersAttempted = false;
+        mDocPipelineOk = false;
+        mDocShadersAttempted = false;
+        mAnimeShadersAttempted = false;
+        mAnimeTried = false;
+        if (mAnimePipeline != null) {
+            mAnimePipeline.release();
+            mAnimePipeline = null;
+        }
+        mPostProcessSupported = mOutputProgram != 0;
+        if (!mPostProcessSupported) {
+            // 若基线输出失败，仍尝试高级管线兜底
+            if (ensureTierShaders()) {
+                mPostProcessSupported = true;
+            } else {
+                mPostProcessFailure = "输出 shader 编译或链接失败";
+                Log.w(TAG, "POSTPROCESS_FALLBACK all shaders failed; direct OES colour only");
+            }
+        }
+        createProducerSurface();
+        Log.i(TAG, "GL ready version=" + GLES20.glGetString(GLES20.GL_VERSION)
+                + " renderer=" + GLES20.glGetString(GLES20.GL_RENDERER));
+        logConfiguration();
+        updateRenderMode();
+    }
+
+    /** 懒编译 2/3 档通用时域/超分程序（首次启用 Lv2/Lv3 时在 GL 线程编译一次）。 */
+    private boolean ensureTierShaders() {
+        if (mTierShadersAttempted) return mTierPipelineOk;
+        mTierShadersAttempted = true;
         mMemcProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoTierShaders.MEMC_FRAGMENT);
         if (mMemcProgram != 0) {
             mMemcPos = GLES20.glGetAttribLocation(mMemcProgram, "aPosition");
@@ -613,18 +677,17 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             GLES20.glUseProgram(mSrPrograms[i]);
             GLES20.glUniform1i(mSrTex[i], 0);
         }
-        // 原 2 帧基线管线：任何情况下都保留，1 档/回退都走它
-        mOutputProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoShaders.OUTPUT_FRAGMENT);
-        if (mOutputProgram != 0) {
-            oPosition = GLES20.glGetAttribLocation(mOutputProgram, "aPosition");
-            oCoordinate = GLES20.glGetAttribLocation(mOutputProgram, "aTexCoord");
-            oViewport = GLES20.glGetUniformLocation(mOutputProgram, "uViewportInfo");
-            oParams = GLES20.glGetUniformLocation(mOutputProgram, "uParams");
-            GLES20.glUseProgram(mOutputProgram);
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(mOutputProgram, "uCurrFrameTex"), 0);
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(mOutputProgram, "uPrevFrameTex"), 1);
+        mTierPipelineOk = mMemcProgram != 0 && srOk;
+        if (!mTierPipelineOk) {
+            Log.w(TAG, "TIER_PIPELINE_UNAVAILABLE new tier shaders failed; fallback to baseline program");
         }
-        // 方案 v2.0 原版多 Pass 程序（FSR EASU/RCAS、4 帧 Cubic、Safe-Flow 两段）
+        return mTierPipelineOk;
+    }
+
+    /** 懒编译方案 v2.0 多 Pass 程序（FSR EASU/RCAS、4 帧 Cubic、Safe-Flow）。 */
+    private boolean ensureDocShaders() {
+        if (mDocShadersAttempted) return mDocPipelineOk;
+        mDocShadersAttempted = true;
         mCubicProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoDocShaders.TEMPORAL_CUBIC);
         mFlowEstProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoDocShaders.SAFE_FLOW_ESTIMATE);
         mFlowWarpProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoDocShaders.SAFE_FLOW_WARP);
@@ -635,28 +698,18 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         Log.i(TAG, "doc_pipeline cubic=" + mCubicProgram + " flowEst=" + mFlowEstProgram
                 + " flowWarp=" + mFlowWarpProgram + " easu=" + mEasuProgram + " rcas=" + mRcasProgram
                 + " ok=" + mDocPipelineOk);
+        return mDocPipelineOk;
+    }
+
+    /** 懒编译超分 3 档 ACNet 亮度/色度合成程序。 */
+    private boolean ensureAnimeShaders() {
+        if (mAnimeShadersAttempted) return mAnimeCompositeProgram != 0 && mAnimeLumaProgram != 0;
+        mAnimeShadersAttempted = true;
         mAnimeCompositeProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX,
                 VideoDocShaders.ANIME_COMPOSITE);
         mAnimeLumaProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX,
                 VideoDocShaders.LUMA_PREFILTER);
-        mAnimeTried = false;
-        if (mAnimePipeline != null) {
-            mAnimePipeline.release();
-            mAnimePipeline = null;
-        }
-        mTierPipelineOk = mMemcProgram != 0 && srOk;
-        mPostProcessSupported = mOutputProgram != 0 || mTierPipelineOk;
-        if (!mPostProcessSupported) {
-            mPostProcessFailure = "输出 shader 编译或链接失败";
-            Log.w(TAG, "POSTPROCESS_FALLBACK all shaders failed; direct OES colour only");
-        } else if (!mTierPipelineOk) {
-            Log.w(TAG, "TIER_PIPELINE_UNAVAILABLE new tier shaders failed; fallback to baseline program");
-        }
-        createProducerSurface();
-        Log.i(TAG, "GL ready version=" + GLES20.glGetString(GLES20.GL_VERSION)
-                + " renderer=" + GLES20.glGetString(GLES20.GL_RENDERER));
-        logConfiguration();
-        updateRenderMode();
+        return mAnimeCompositeProgram != 0 && mAnimeLumaProgram != 0;
     }
     @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
         mViewportWidth = width;
@@ -755,9 +808,9 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                             sw, sh, width, height);
                     boolean advanced = configuration.srTier > VideoEnhanceTiers.SR_SGSR
                             || configuration.memcTier > VideoEnhanceTiers.MEMC_OVERSAMPLE;
-                    boolean tierPath = advanced && mTierPipelineOk;
+                    boolean tierPath = advanced && ensureTierShaders();
                     long gpuStart = 0L;
-                    boolean timing = mTimedFrames < 3;
+                    boolean timing = DEBUG_GPU_TIMING && mTimedFrames < 3;
                     if (timing) { GLES20.glFinish(); gpuStart = System.nanoTime(); }
                     mLastPath = "BASELINE";
                     if (tierPath) {
@@ -1099,7 +1152,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
      * MEMC 2 档 = 4 帧 Catmull-Rom；3 档 = 480p 光流估计 + 三重防锁合成（内部再回退 cubic）。
      */
     private int drawMemcDoc(int width, int height, int tier, float alpha) {
-        if (!mDocPipelineOk || mSynthFbo == 0) return 0;
+        if (!ensureDocShaders() || mSynthFbo == 0) return 0;
         int f2 = mRingHead;
         int f1 = (mRingHead - 1 + RING) % RING;
         int f0 = (mRingHead - 2 + RING) % RING;
@@ -1164,7 +1217,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
      * 返回 false 表示不可用，调用方回退到基线输出。
      */
     private boolean drawSrDoc(int width, int height, int tier, int srcTexture, int srcW, int srcH) {
-        if (!mDocPipelineOk) return false;
+        if (!ensureDocShaders()) return false;
         int dstW = srDstWidth(srcW);
         int dstH = srDstHeight(srcH);
         if (tier >= VideoEnhanceTiers.SR_ANIME && drawAnimeSr(width, height, srcTexture, srcW, srcH, dstW, dstH)) {
@@ -1196,7 +1249,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     /** 超分 3 档：ACNet（MIT, ACNetGLSL v3.2）亮度重建 + 色度比例回填。 */
     private boolean drawAnimeSr(int width, int height, int srcTexture, int srcW, int srcH,
                                 int dstW, int dstH) {
-        if (!ensureAnimePipeline() || mAnimeCompositeProgram == 0 || mAnimeLumaProgram == 0) return false;
+        if (!ensureAnimeShaders() || !ensureAnimePipeline()) return false;
         if (!ensureSrcLuma(srcW, srcH)) return false;
         // 先把 RGB 转成 Rec.709 亮度平面，网络才拿到正确的 LUMA 输入
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSrcLumaFbo);
@@ -1274,7 +1327,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         Surface surface = null;
         try {
             surface = new Surface(texture);
-            texture.setOnFrameAvailableListener(this, mMain);
+            texture.setOnFrameAvailableListener(this, frameCallbackHandler());
             if (mVideoWidth > 0 && mVideoHeight > 0) texture.setDefaultBufferSize(mVideoWidth, mVideoHeight);
         } catch (Throwable error) {
             if (surface != null) surface.release();
@@ -1398,9 +1451,38 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mSrcLumaW = mSrcLumaH = 0;
         if (mAnimePipeline != null) { mAnimePipeline.release(); mAnimePipeline = null; }
         mAnimeTried = false;
+        mAnimeShadersAttempted = false;
         mDocPipelineOk = false;
+        mDocShadersAttempted = false;
+        mTierPipelineOk = false;
+        mTierShadersAttempted = false;
         mOesTexture=mColourProgram=mOutputProgram=mMemcProgram=0;
         mHasFrame=false; mLoggedSr=false;
+    }
+
+    /** pbuffer 失败时上下文已死亡：一次性清零全部 GL 句柄与状态，避免在继任上下文里误删旧名。 */
+    private void resetAllGlHandlesAfterContextLoss() {
+        mOesTexture = 0;
+        mColourProgram = mOutputProgram = mMemcProgram = 0;
+        mCubicProgram = mFlowEstProgram = mFlowWarpProgram = mEasuProgram = mRcasProgram = 0;
+        mAnimeCompositeProgram = mAnimeLumaProgram = 0;
+        Arrays.fill(mSrPrograms, 0);
+        Arrays.fill(mFbos, 0);
+        Arrays.fill(mFrameTextures, 0);
+        mSynthFbo = mSynthTexture = 0;
+        mFlowFbo = mFlowTexture = 0;
+        mDstFbo = mDstTexture = mDstW = mDstH = 0;
+        mSrcLumaFbo = mSrcLumaTexture = mSrcLumaW = mSrcLumaH = 0;
+        mRingHead = -1;
+        mValidFrames = 0;
+        mFboWidth = mFboHeight = 0;
+        mHasFrame = mHasPrevious = mFboHasFrame = false;
+        mLoggedSr = false;
+        mTierPipelineOk = mTierShadersAttempted = false;
+        mDocPipelineOk = mDocShadersAttempted = false;
+        mAnimeShadersAttempted = mAnimeTried = false;
+        mAnimePipeline = null;
+        mTiming.reset();
     }
     private static FloatBuffer buffer(float... values) {
         FloatBuffer buffer=ByteBuffer.allocateDirect(values.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();

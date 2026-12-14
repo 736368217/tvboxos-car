@@ -26,8 +26,8 @@ import java.io.IOException;
 public class AppDataManager {
     private static final int DB_FILE_VERSION = 3;
     private static final String DB_NAME = "tvbox";
-    private static AppDataManager manager;
-    private static AppDataBase dbInstance;
+    private static volatile AppDataManager manager;
+    private static volatile AppDataBase dbInstance;
 
     private AppDataManager() {
     }
@@ -116,27 +116,32 @@ public class AppDataManager {
         if (manager == null) {
             throw new RuntimeException("AppDataManager is no init");
         }
-        if (dbInstance == null)
-            dbInstance = Room.databaseBuilder(App.getInstance(), AppDataBase.class, dbPath())
-                    .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-                    //.addMigrations(MIGRATION_1_2)
-                    //.addMigrations(MIGRATION_2_3)
-                    //.addMigrations(MIGRATION_3_4)
-                    //.addMigrations(MIGRATION_4_5)
-                    .addCallback(new RoomDatabase.Callback() {
-                        @Override
-                        public void onCreate(@NonNull SupportSQLiteDatabase db) {
-                            super.onCreate(db);
+        if (dbInstance == null) {
+            synchronized (AppDataManager.class) {
+                if (dbInstance == null) {
+                    dbInstance = Room.databaseBuilder(App.getInstance(), AppDataBase.class, dbPath())
+                            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+                            //.addMigrations(MIGRATION_1_2)
+                            //.addMigrations(MIGRATION_2_3)
+                            //.addMigrations(MIGRATION_3_4)
+                            //.addMigrations(MIGRATION_4_5)
+                            .addCallback(new RoomDatabase.Callback() {
+                                @Override
+                                public void onCreate(@NonNull SupportSQLiteDatabase db) {
+                                    super.onCreate(db);
 //                        LOG.i("数据库第一次创建成功");
-                        }
+                                }
 
-                        @Override
-                        public void onOpen(@NonNull SupportSQLiteDatabase db) {
-                            super.onOpen(db);
+                                @Override
+                                public void onOpen(@NonNull SupportSQLiteDatabase db) {
+                                    super.onOpen(db);
 //                        LOG.i("数据库打开成功");
-                        }
-                    }).allowMainThreadQueries()//可以在主线程操作
-                    .build();
+                                }
+                            }).allowMainThreadQueries()//可以在主线程操作
+                            .build();
+                }
+            }
+        }
         return dbInstance;
     }
 
@@ -154,12 +159,23 @@ public class AppDataManager {
     }
 
     public static boolean restore(File path) throws IOException {
-        if (dbInstance != null && dbInstance.isOpen()) {
-            dbInstance.close();
+        synchronized (AppDataManager.class) {
+            if (dbInstance != null && dbInstance.isOpen()) {
+                dbInstance.close();
+            }
+            dbInstance = null;
         }
         File db = App.getInstance().getDatabasePath(dbPath());
         if (db.exists()) {
             db.delete();
+        }
+        File wal = new File(db.getPath() + "-wal");
+        if (wal.exists()) {
+            wal.delete();
+        }
+        File shm = new File(db.getPath() + "-shm");
+        if (shm.exists()) {
+            shm.delete();
         }
         if (!db.getParentFile().exists())
             db.getParentFile().mkdirs();

@@ -1,11 +1,13 @@
 package com.github.tvbox.osc.cache;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
+import android.util.LruCache;
 import android.widget.ImageView;
 
 import com.bumptech.glide.Glide;
@@ -14,6 +16,10 @@ import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.ImgUtil;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 历史/收藏/首页「观看历史」封面的**唯一**绑定入口。
@@ -36,8 +42,31 @@ public final class CoverBinder {
 
     public static final String TAG = "CoverCache";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /** 28 MiB 内存封面缓存：避免历史/收藏/首页返回时重复同步解码卡住主线程。 */
+    private static final int MEM_CACHE_MAX_BYTES = 28 * 1024 * 1024;
+    private static final LruCache<String, Bitmap> MEM_CACHE = new LruCache<String, Bitmap>(MEM_CACHE_MAX_BYTES) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            if (value == null) return 0;
+            return Math.max(1, value.getAllocationByteCount());
+        }
+    };
+    /** 轻量键映射（content/url 文件名或 token -> 本地路径），用于主线程零磁盘 IO 命中 MEM_CACHE。 */
+    private static final LruCache<String, String> KEY_TO_PATH = new LruCache<>(512);
+    private static final AtomicInteger DECODE_THREAD_SEQ = new AtomicInteger(1);
+    private static final ExecutorService DECODE_POOL = Executors.newFixedThreadPool(2, runnable -> {
+        Thread thread = new Thread(runnable, "cover-decode-" + DECODE_THREAD_SEQ.getAndIncrement());
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private CoverBinder() {
+    }
+
+    /** 清空内存封面缓存（供 CoverStore.clear() 调用）。 */
+    public static void clearMemoryCache() {
+        MEM_CACHE.evictAll();
+        KEY_TO_PATH.evictAll();
     }
 
     /**
@@ -74,48 +103,107 @@ public final class CoverBinder {
 
         final String pic = repairUrl(DefaultConfig.checkReplaceProxy(
                 rawPic == null ? "" : rawPic));
-        final String contentPath = CoverStore.findLocalPathByContent(
-                view.getContext(), name, sourceKey);
-        final String localPath = TextUtils.isEmpty(contentPath)
-                ? CoverStore.findLocalPath(view.getContext(), pic, name, sourceKey) : contentPath;
+        final String contentKey = CoverKey.contentFileName(name, sourceKey);
+        final String urlKey = CoverKey.fileName(pic);
 
-        if (!TextUtils.isEmpty(localPath) && showLocal(view, localPath, token, name)) {
-            Log.i(TAG, "cover: local bitmap hit name=" + name + " path=" + localPath);
-            // 本地已显示：仍然补一次 URL 键，站点换图床后下次更快；不阻塞 UI。
-            if (!TextUtils.isEmpty(pic) && !TextUtils.isEmpty(contentPath)) {
-                CoverStore.reindex(view.getContext(), pic, contentPath);
-            }
+        // 1. 纯内存快路径：主线程 0 磁盘 IO、0 锁、0 decodeFile。
+        Bitmap cached = lookupMemoryBitmap(token, contentKey, urlKey);
+        if (cached != null) {
+            view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            view.setImageBitmap(cached);
             return;
         }
 
-        if (TextUtils.isEmpty(pic)) {
-            Log.i(TAG, "cover: empty pic and no local name=" + name);
-            view.setImageDrawable(ImgUtil.createTextDrawable(name));
-
-            return;
-        }
-
-        Log.i(TAG, "cover: network fallback name=" + name + " url="
-                + CoverKey.normalize(pic).substring(0, Math.min(96, CoverKey.normalize(pic).length())));
+        // 2. 磁盘查找与 BitmapFactory.decodeFile 全部下沉到有界 2 线程守护池。
+        final Context appCtx = view.getContext().getApplicationContext();
+        final WeakReference<ImageView> viewRef = new WeakReference<>(view);
         final int w = widthPx;
         final int h = heightPx;
-        ImgUtil.load(pic, view, 10, w, h, name);
-        CoverStore.remember(view.getContext(), pic, name, sourceKey, () -> {
-            if (!token.equals(view.getTag(com.github.tvbox.osc.R.id.ivThumb))) return;
-            String ready = CoverStore.findLocalPath(view.getContext(), pic, name, sourceKey);
-            if (TextUtils.isEmpty(ready)) return;
-            if (showLocal(view, ready, token, name)) {
-                Log.i(TAG, "cover: resolved from disk name=" + name);
+        DECODE_POOL.execute(() -> {
+            ImageView target = viewRef.get();
+            if (target == null || !token.equals(target.getTag(com.github.tvbox.osc.R.id.ivThumb))) {
+                return;
             }
+            final String contentPath = CoverStore.findLocalPathByContent(appCtx, name, sourceKey);
+            final String localPath = TextUtils.isEmpty(contentPath)
+                    ? CoverStore.findLocalPath(appCtx, pic, name, sourceKey) : contentPath;
+
+            if (!TextUtils.isEmpty(localPath)) {
+                Bitmap decoded = decodeAndCache(localPath, token, contentKey, urlKey);
+                if (decoded != null) {
+                    Log.i(TAG, "cover: local bitmap hit name=" + name + " path=" + localPath);
+                    if (!TextUtils.isEmpty(pic) && !TextUtils.isEmpty(contentPath)) {
+                        CoverStore.reindex(appCtx, pic, contentPath);
+                    }
+                    postBitmap(viewRef, token, decoded);
+                    return;
+                }
+            }
+
+            // 本地未命中或坏文件已提交后台自愈 → 回到主线程走网络/色块兜底。
+            MAIN.post(() -> {
+                ImageView v = viewRef.get();
+                if (v == null || !token.equals(v.getTag(com.github.tvbox.osc.R.id.ivThumb))) return;
+                if (TextUtils.isEmpty(pic)) {
+                    Log.i(TAG, "cover: empty pic and no local name=" + name);
+                    v.setImageDrawable(ImgUtil.createTextDrawable(name));
+                    return;
+                }
+                Log.i(TAG, "cover: network fallback name=" + name + " url="
+                        + CoverKey.normalize(pic).substring(0, Math.min(96, CoverKey.normalize(pic).length())));
+                ImgUtil.load(pic, v, 10, w, h, name);
+                CoverStore.remember(appCtx, pic, name, sourceKey, () -> {
+                    ImageView current = viewRef.get();
+                    if (current == null || !token.equals(current.getTag(com.github.tvbox.osc.R.id.ivThumb))) return;
+                    DECODE_POOL.execute(() -> {
+                        ImageView still = viewRef.get();
+                        if (still == null || !token.equals(still.getTag(com.github.tvbox.osc.R.id.ivThumb))) return;
+                        String ready = CoverStore.findLocalPath(appCtx, pic, name, sourceKey);
+                        if (TextUtils.isEmpty(ready)) return;
+                        Bitmap resolved = decodeAndCache(ready, token, contentKey, urlKey);
+                        if (resolved != null) {
+                            Log.i(TAG, "cover: resolved from disk name=" + name);
+                            postBitmap(viewRef, token, resolved);
+                        }
+                    });
+                });
+            });
         });
     }
 
-    /** 直接解码本地文件并显示；文件损坏时返回 false，交给调用方走网络。 */
-    private static boolean showLocal(ImageView view, String path, String token, String name) {
-        if (!token.equals(view.getTag(com.github.tvbox.osc.R.id.ivThumb))) return false;
+    private static Bitmap lookupMemoryBitmap(String token, String contentKey, String urlKey) {
+        String path = KEY_TO_PATH.get(token);
+        if (path == null && contentKey != null) path = KEY_TO_PATH.get(contentKey);
+        if (path == null && urlKey != null) path = KEY_TO_PATH.get(urlKey);
+        if (path == null) return null;
+        Bitmap bitmap = MEM_CACHE.get(path);
+        if (bitmap != null && !bitmap.isRecycled()) {
+            KEY_TO_PATH.put(token, path);
+            return bitmap;
+        }
+        return null;
+    }
+
+    private static void postBitmap(WeakReference<ImageView> viewRef, String token, Bitmap bitmap) {
+        MAIN.post(() -> {
+            ImageView v = viewRef.get();
+            if (v == null || !token.equals(v.getTag(com.github.tvbox.osc.R.id.ivThumb))) return;
+            if (bitmap.isRecycled()) return;
+            v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            v.setImageBitmap(bitmap);
+        });
+    }
+
+    /** 后台线程解码本地文件并写入 LruCache；文件损坏时触发自愈并返回 null。 */
+    private static Bitmap decodeAndCache(String path, String token, String contentKey, String urlKey) {
+        Bitmap existing = MEM_CACHE.get(path);
+        if (existing != null && !existing.isRecycled()) {
+            rememberKeyMapping(path, token, contentKey, urlKey);
+            return existing;
+        }
         try {
             File file = new File(path);
-            if (!file.isFile() || file.length() <= 0) return false;
+            if (!file.isFile() || file.length() <= 0) return null;
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inPreferredConfig = Bitmap.Config.RGB_565;
             options.inSampleSize = sampleSize(file.length());
@@ -125,15 +213,21 @@ public final class CoverBinder {
                 // r74：这个文件已经证明本机解不开，立即走后台转码/删除，
                 // 避免同一坏文件每次绑定都失败、每次都重新走网络。
                 CoverStore.healFile(file);
-                return false;
+                return null;
             }
-            view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            view.setImageBitmap(bitmap);
-            return true;
+            MEM_CACHE.put(path, bitmap);
+            rememberKeyMapping(path, token, contentKey, urlKey);
+            return bitmap;
         } catch (Throwable error) {
             Log.w(TAG, "cover: local load error " + error);
-            return false;
+            return null;
         }
+    }
+
+    private static void rememberKeyMapping(String path, String token, String contentKey, String urlKey) {
+        if (token != null) KEY_TO_PATH.put(token, path);
+        if (contentKey != null) KEY_TO_PATH.put(contentKey, path);
+        if (urlKey != null) KEY_TO_PATH.put(urlKey, path);
     }
 
     private static int sampleSize(long bytes) {

@@ -44,8 +44,12 @@ public class RoomDataManger {
         }
     };
 
+    private static final Gson VOD_INFO_GSON = new GsonBuilder()
+            .addSerializationExclusionStrategy(vodInfoStrategy)
+            .create();
+
     private static Gson getVodInfoGson() {
-        return new GsonBuilder().addSerializationExclusionStrategy(vodInfoStrategy).create();
+        return VOD_INFO_GSON;
     }
 
     public static void insertVodRecord(String sourceKey, VodInfo vodInfo) {
@@ -68,9 +72,8 @@ public class RoomDataManger {
         VodRecord record = AppDataManager.get().getVodRecordDao().getVodRecord(sourceKey, vodId);
         try {
             if (record != null && record.dataJson != null && !TextUtils.isEmpty(record.dataJson)) {
-                VodInfo vodInfo = getVodInfoGson().fromJson(record.dataJson, new TypeToken<VodInfo>() {
-                }.getType());
-                if (vodInfo.name == null)
+                VodInfo vodInfo = getVodInfoGson().fromJson(record.dataJson, VodInfo.class);
+                if (vodInfo == null || vodInfo.name == null)
                     return null;
                 return vodInfo;
             }
@@ -91,21 +94,25 @@ public class RoomDataManger {
         VodRecordDao dao = AppDataManager.get().getVodRecordDao();
         Integer index = Hawk.get(HawkConfig.HISTORY_NUM, 0);
         Integer hisNum = HistoryHelper.getHisNum(index);
-        List<VodRecord> recordList = dao.getAll(Integer.MAX_VALUE);
-        List<VodInfo> vodInfoList = new ArrayList<>();
         boolean historyMerge = Hawk.get(HawkConfig.HISTORY_MERGE, false);
+        int targetLimit = Math.max(0, Math.min(limit, hisNum));
+        List<VodRecord> recordList = targetLimit <= 0
+                ? new ArrayList<VodRecord>()
+                : dao.getAll(historyMerge ? Integer.MAX_VALUE : targetLimit);
+        List<VodInfo> vodInfoList = new ArrayList<>();
         Set<String> historyNames = historyMerge ? new HashSet<String>() : null;
         if (recordList != null) {
             for (VodRecord record : recordList) {
+                if (vodInfoList.size() >= targetLimit) break;
                 VodInfo info = null;
                 try {
                     if (record.dataJson != null && !TextUtils.isEmpty(record.dataJson)) {
-                        info = getVodInfoGson().fromJson(record.dataJson, new TypeToken<VodInfo>() {
-                        }.getType());
-                        info.sourceKey = record.sourceKey;
-//                        SourceBean sourceBean = ApiConfig.get().getSource(info.sourceKey);
-                        if (info.name == null)
-                            info = null;
+                        info = getVodInfoGson().fromJson(record.dataJson, VodInfo.class);
+                        if (info != null) {
+                            info.sourceKey = record.sourceKey;
+                            if (info.name == null)
+                                info = null;
+                        }
                     }
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -121,7 +128,7 @@ public class RoomDataManger {
         if (dao.getCount() > hisNum) {
             dao.reserver(hisNum);
         }
-        int size = Math.min(vodInfoList.size(), Math.min(limit, hisNum));
+        int size = Math.min(vodInfoList.size(), targetLimit);
         return new ArrayList<>(vodInfoList.subList(0, size));
     }
 
@@ -133,8 +140,7 @@ public class RoomDataManger {
                 continue;
             }
             try {
-                VodInfo history = getVodInfoGson().fromJson(record.dataJson, new TypeToken<VodInfo>() {
-                }.getType());
+                VodInfo history = getVodInfoGson().fromJson(record.dataJson, VodInfo.class);
                 if (TextUtils.equals(name, getVodRecordName(history))) {
                     dao.delete(record);
                 }

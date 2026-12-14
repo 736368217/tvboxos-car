@@ -2,10 +2,16 @@ package com.github.tvbox.osc.util;
 
 import android.util.Log;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
@@ -75,15 +81,47 @@ public final class PlainHttp {
      * 变随机色块；而用户配的代理规则又必须保留，否则那些只能走代理的网络反而不通。
      * 所以只替换 DNS，代理选择器、认证器、超时全部沿用 App 栈。</p>
      */
+    private static volatile OkHttpClient appStackClient;
+
     public static OkHttpClient systemDnsWithAppStack() {
-        return AppStackImage.HOLDER;
+        OkHttpClient client = appStackClient;
+        if (client == null) {
+            synchronized (PlainHttp.class) {
+                client = appStackClient;
+                if (client == null) {
+                    client = com.github.catvod.net.OkHttp.client(15000)
+                            .newBuilder()
+                            .dns(new TimeoutDns(Dns.SYSTEM, DNS_TIMEOUT_MS))
+                            .build();
+                    appStackClient = client;
+                }
+            }
+        }
+        return client;
     }
 
-    private static final class AppStackImage {
-        static final OkHttpClient HOLDER = com.github.catvod.net.OkHttp.client(15000)
-                .newBuilder()
-                .dns(new TimeoutDns(Dns.SYSTEM, DNS_TIMEOUT_MS))
-                .build();
+    /** DNS / 代理配置刷新后重置图片用的 AppStack 客户端。 */
+    public static void reloadAppStack() {
+        synchronized (PlainHttp.class) {
+            appStackClient = null;
+        }
+    }
+
+    private static ExecutorService newBoundedDaemonPool(final String prefix, int maxThreads) {
+        final AtomicInteger seq = new AtomicInteger(1);
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                maxThreads,
+                maxThreads,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, prefix + "-" + seq.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
     }
 
     private static final class Holder {
@@ -146,11 +184,7 @@ public final class PlainHttp {
         /** hostname -> {List<InetAddress>, 写入时刻} */
         private final java.util.Map<String, Object[]> cache =
                 new java.util.concurrent.ConcurrentHashMap<>();
-        private final ExecutorService pool = Executors.newCachedThreadPool(runnable -> {
-            Thread thread = new Thread(runnable, "plain-doh");
-            thread.setDaemon(true);
-            return thread;
-        });
+        private final ExecutorService pool = newBoundedDaemonPool("plain-doh", 8);
 
         DohFallbackDns(Dns system, long timeoutMs) {
             this.system = system == null ? Dns.SYSTEM : system;
@@ -173,55 +207,74 @@ public final class PlainHttp {
                 List<java.net.InetAddress> hit = (List<java.net.InetAddress>) cached[0];
                 return hit;
             }
+            final AtomicBoolean cancelled = new AtomicBoolean(false);
+            final List<okhttp3.Call> inFlightCalls = Collections.synchronizedList(new ArrayList<>(ENDPOINTS.length));
+            final List<Future<List<java.net.InetAddress>>> dohFutures = new ArrayList<>(ENDPOINTS.length);
             java.util.concurrent.CompletionService<List<java.net.InetAddress>> dohService =
                     new java.util.concurrent.ExecutorCompletionService<>(pool);
             for (String endpoint : ENDPOINTS) {
-                dohService.submit(() -> resolveDoh(endpoint, hostname));
+                dohFutures.add(dohService.submit(() -> resolveDoh(endpoint, hostname, inFlightCalls, cancelled)));
             }
             java.util.concurrent.Future<List<java.net.InetAddress>> systemFuture =
                     pool.submit(() -> system.lookup(hostname));
             long deadline = System.currentTimeMillis() + timeoutMs;
-            // ① 正常网络：系统 DNS 通常 <200ms 返回，优先采信，与旧行为一致。
             try {
-                List<java.net.InetAddress> direct = systemFuture.get(
-                        Math.min(SYSTEM_PREFERENCE_MS, timeoutMs),
-                        java.util.concurrent.TimeUnit.MILLISECONDS);
-                if (direct != null && !direct.isEmpty()) return remember(hostname, direct);
-            } catch (Exception systemSlowOrFailed) {
-                Log.w(TAG, "system dns unavailable, waiting for doh: " + hostname);
-            }
-            // ② 系统 DNS 慢或失败：用最先返回的 DoH 结果。
-            while (System.currentTimeMillis() < deadline) {
-                java.util.concurrent.Future<List<java.net.InetAddress>> done;
+                // ① 正常网络：系统 DNS 通常 <200ms 返回，优先采信，并立刻取消全部在途 DoH 请求。
                 try {
-                    done = dohService.poll(
-                            Math.max(1L, deadline - System.currentTimeMillis()),
+                    List<java.net.InetAddress> direct = systemFuture.get(
+                            Math.min(SYSTEM_PREFERENCE_MS, timeoutMs),
                             java.util.concurrent.TimeUnit.MILLISECONDS);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    break;
+                    if (direct != null && !direct.isEmpty()) return remember(hostname, direct);
+                } catch (Exception systemSlowOrFailed) {
+                    Log.w(TAG, "system dns unavailable, waiting for doh: " + hostname);
                 }
-                if (done == null) break;
-                try {
-                    List<java.net.InetAddress> addresses = done.get();
-                    if (addresses != null && !addresses.isEmpty()) {
-                        Log.i(TAG, "doh resolved " + hostname + " (" + addresses.size() + " addr)");
-                        return remember(hostname, addresses);
+                // ② 系统 DNS 慢或失败：用最先返回的 DoH 结果，其余在途请求在 finally 中取消。
+                while (System.currentTimeMillis() < deadline) {
+                    java.util.concurrent.Future<List<java.net.InetAddress>> done;
+                    try {
+                        done = dohService.poll(
+                                Math.max(1L, deadline - System.currentTimeMillis()),
+                                java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
                     }
-                } catch (Exception error) {
-                    Log.w(TAG, "doh failed " + hostname + " : "
-                            + error.getClass().getSimpleName());
+                    if (done == null) break;
+                    try {
+                        List<java.net.InetAddress> addresses = done.get();
+                        if (addresses != null && !addresses.isEmpty()) {
+                            Log.i(TAG, "doh resolved " + hostname + " (" + addresses.size() + " addr)");
+                            return remember(hostname, addresses);
+                        }
+                    } catch (Exception error) {
+                        Log.w(TAG, "doh failed " + hostname + " : "
+                                + error.getClass().getSimpleName());
+                    }
                 }
+                // ③ 兜底：DoH 全挂，但系统 DNS 在优先窗口之后其实解析成功了。
+                try {
+                    List<java.net.InetAddress> late =
+                            systemFuture.get(1, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (late != null && !late.isEmpty()) return remember(hostname, late);
+                } catch (Exception ignored) {
+                    // 系统 DNS 已确定失败
+                }
+                throw new java.net.UnknownHostException(hostname + "（系统 DNS 与 DoH 均失败）");
+            } finally {
+                cancelled.set(true);
+                synchronized (inFlightCalls) {
+                    for (okhttp3.Call call : inFlightCalls) {
+                        try {
+                            call.cancel();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                for (Future<List<java.net.InetAddress>> f : dohFutures) {
+                    f.cancel(true);
+                }
+                systemFuture.cancel(true);
             }
-            // ③ 兜底：DoH 全挂，但系统 DNS 在优先窗口之后其实解析成功了。
-            try {
-                List<java.net.InetAddress> late =
-                        systemFuture.get(1, java.util.concurrent.TimeUnit.MILLISECONDS);
-                if (late != null && !late.isEmpty()) return remember(hostname, late);
-            } catch (Exception ignored) {
-                // 系统 DNS 已确定失败
-            }
-            throw new java.net.UnknownHostException(hostname + "（系统 DNS 与 DoH 均失败）");
         }
 
         private List<java.net.InetAddress> remember(String hostname,
@@ -230,12 +283,23 @@ public final class PlainHttp {
             return addresses;
         }
 
-        private List<java.net.InetAddress> resolveDoh(String endpoint, String hostname) throws Exception {
+        private List<java.net.InetAddress> resolveDoh(String endpoint, String hostname,
+                                                      List<okhttp3.Call> inFlightCalls,
+                                                      AtomicBoolean cancelled) throws Exception {
+            if (cancelled.get() || Thread.currentThread().isInterrupted()) {
+                return Collections.emptyList();
+            }
             okhttp3.Request request = new okhttp3.Request.Builder()
                     .url(endpoint + java.net.URLEncoder.encode(hostname, "UTF-8") + "&type=A")
                     .header("Accept", "application/dns-json")
                     .build();
-            try (okhttp3.Response response = doh.newCall(request).execute()) {
+            okhttp3.Call call = doh.newCall(request);
+            inFlightCalls.add(call);
+            if (cancelled.get() || Thread.currentThread().isInterrupted()) {
+                call.cancel();
+                return Collections.emptyList();
+            }
+            try (okhttp3.Response response = call.execute()) {
                 okhttp3.ResponseBody body = response.body();
                 if (!response.isSuccessful() || body == null) return java.util.Collections.emptyList();
                 org.json.JSONObject json = new org.json.JSONObject(body.string());
@@ -258,11 +322,7 @@ public final class PlainHttp {
     private static final class TimeoutDns implements Dns {
         private final Dns delegate;
         private final long timeoutMs;
-        private final ExecutorService pool = Executors.newCachedThreadPool(runnable -> {
-            Thread thread = new Thread(runnable, "plain-dns");
-            thread.setDaemon(true);
-            return thread;
-        });
+        private final ExecutorService pool = newBoundedDaemonPool("plain-dns", 6);
 
         TimeoutDns(Dns delegate, long timeoutMs) {
             this.delegate = delegate == null ? Dns.SYSTEM : delegate;

@@ -72,6 +72,7 @@ import java.util.regex.Pattern;
  */
 public class ApiConfig {
     private static ApiConfig instance;
+    private final Object sourceLock = new Object();
     private final LinkedHashMap<String, SourceBean> sourceBeanList;
     private SourceBean mHomeSource;
     private ParseBean mDefaultParse;
@@ -163,19 +164,28 @@ public class ApiConfig {
         return "".getBytes();
     }
 
-    private String TempKey = null;
-    private String configUrl(String apiUrl){
-        TempKey = null;
+    private static final class ResolvedConfigUrl {
+        final String url;
+        final String key;
+
+        ResolvedConfigUrl(String url, String key) {
+            this.url = url;
+            this.key = key;
+        }
+    }
+
+    private ResolvedConfigUrl resolveConfigUrl(String apiUrl) {
+        String key = null;
         String configUrl = "", pk = ";pk;";
-        apiUrl=apiUrl.replace("file://", "clan://localhost/");
+        apiUrl = apiUrl.replace("file://", "clan://localhost/");
         if (apiUrl.contains(pk)) {
-            String[] a = apiUrl.split(pk);
-            TempKey = a[1];
-            if (apiUrl.startsWith("clan")){
+            String[] a = apiUrl.split(pk, 2);
+            key = a.length > 1 ? a[1] : null;
+            if (apiUrl.startsWith("clan")) {
                 configUrl = clanToAddress(a[0]);
-            }else if (apiUrl.startsWith("http")){
+            } else if (apiUrl.startsWith("http")) {
                 configUrl = a[0];
-            }else {
+            } else {
                 configUrl = "http://" + a[0];
             }
         } else if (apiUrl.startsWith("clan")) {
@@ -185,37 +195,55 @@ public class ApiConfig {
         } else {
             configUrl = apiUrl;
         }
-        return configUrl;
+        return new ResolvedConfigUrl(configUrl, key);
     }
+
     public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
         String apiUrl = Hawk.get(HawkConfig.API_URL, "");
         if (apiUrl.isEmpty()) {
             callback.error("-1");
             return;
         }
-        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
+        final File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
         if (useCache && cache.exists()) {
-            try {
-                String json = readConfigFile(cache);
-                if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                    loadConfig(false, callback, activity);
-                    return;
+            configLoadExecutor.execute(() -> {
+                String cachedJson = null;
+                try {
+                    cachedJson = readConfigFile(cache);
+                } catch (Throwable th) {
+                    th.printStackTrace();
                 }
-                clearApiLinesIfUnmatched(apiUrl);
-                parseJson(apiUrl, json);
-                // 缓存先秒开；远端内容变了才改写缓存，下次启动自动用新版，绝不打断本次会话。
-                refreshConfigCache(apiUrl);
-                callback.success();
-                return;
-            } catch (Throwable th) {
-                th.printStackTrace();
-            }
+                final String json = cachedJson;
+                mainHandler.post(() -> {
+                    if (json != null) {
+                        try {
+                            if (switchApiCollectionIfNeeded(apiUrl, json)) {
+                                loadConfig(false, callback, activity);
+                                return;
+                            }
+                            clearApiLinesIfUnmatched(apiUrl);
+                            parseJson(apiUrl, json);
+                            // 缓存先秒开；远端内容变了才改写缓存，下次启动自动用新版，绝不打断本次会话。
+                            refreshConfigCache(apiUrl);
+                            callback.success();
+                            return;
+                        } catch (Throwable th) {
+                            th.printStackTrace();
+                        }
+                    }
+                    loadConfigFromNetwork(apiUrl, cache, callback, activity);
+                });
+            });
+            return;
         }
-        String configUrl=configUrl(apiUrl);
+        loadConfigFromNetwork(apiUrl, cache, callback, activity);
+    }
 
-        final String configKey = TempKey;
+    private void loadConfigFromNetwork(final String apiUrl, final File cache,
+                                       final LoadConfigCallback callback, final Activity activity) {
+        final ResolvedConfigUrl resolved = resolveConfigUrl(apiUrl);
 
-        fetchConfigAsync(apiUrl, configUrl, configKey, new ConfigFetchCallback() {
+        fetchConfigAsync(apiUrl, resolved.url, resolved.key, new ConfigFetchCallback() {
             @Override
             public void success(String json) {
                 try {
@@ -264,9 +292,8 @@ public class ApiConfig {
     public void refreshConfigCache(String apiUrl) {
         if (TextUtils.isEmpty(apiUrl)) return;
         final File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
-        String configUrl = configUrl(apiUrl);
-        final String configKey = TempKey;
-        fetchConfigAsync(apiUrl, configUrl, configKey, new ConfigFetchCallback() {
+        final ResolvedConfigUrl resolved = resolveConfigUrl(apiUrl);
+        fetchConfigAsync(apiUrl, resolved.url, resolved.key, new ConfigFetchCallback() {
             @Override
             public void success(String json) {
                 try {
@@ -304,8 +331,7 @@ public class ApiConfig {
             return;
         }
         final String liveApiUrl = apiUrl;
-        String liveApiConfigUrl = configUrl(liveApiUrl);
-        final String liveConfigKey = TempKey;
+        final ResolvedConfigUrl liveResolved = resolveConfigUrl(liveApiUrl);
         File live_cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(liveApiUrl));
         LOG.i("echo-load live config "+liveApiUrl);
         if (useCache && live_cache.exists()) {
@@ -320,7 +346,7 @@ public class ApiConfig {
                 th.printStackTrace();
             }
         }
-        fetchConfigAsync(liveApiUrl, liveApiConfigUrl, liveConfigKey, new ConfigFetchCallback() {
+        fetchConfigAsync(liveApiUrl, liveResolved.url, liveResolved.key, new ConfigFetchCallback() {
             @Override
             public void success(String json) {
                 try {
@@ -755,10 +781,12 @@ public class ApiConfig {
     private void resetConfigData() {
         clearSpiderCache();
         currentPlaySourceKey = "";
-        sourceBeanList.clear();
+        synchronized (sourceLock) {
+            sourceBeanList.clear();
+            searchSourceBeanList = new ArrayList<>();
+        }
         liveChannelGroupList.clear();
         parseBeanList.clear();
-        searchSourceBeanList = new ArrayList<>();
         Hawk.put(HawkConfig.LIVE_GROUP_LIST,new JsonArray());
     }
 
@@ -785,7 +813,8 @@ public class ApiConfig {
         danmaku = DefaultConfig.safeJsonString(infoJson, "danmaku", "");
         // wallpaper
         wallpaper = DefaultConfig.safeJsonString(infoJson, "wallpaper", "");
-        // 远端站点源
+        // 远端站点源（先组装本地表再持锁切换，避免并发读到半清空状态）
+        LinkedHashMap<String, SourceBean> parsedSources = new LinkedHashMap<>();
         SourceBean firstSite = null;
         for (JsonElement opt : infoJson.get("sites").getAsJsonArray()) {
             JsonObject obj = (JsonObject) opt;
@@ -816,9 +845,14 @@ public class ApiConfig {
             sb.setClickSelector(DefaultConfig.safeJsonString(obj, "click", ""));
             sb.setStyle(DefaultConfig.safeJsonString(obj, "style", ""));
             if (firstSite == null) firstSite = sb;
-            sourceBeanList.put(siteKey, sb);
+            parsedSources.put(siteKey, sb);
         }
-        if (sourceBeanList != null && sourceBeanList.size() > 0) {
+        synchronized (sourceLock) {
+            sourceBeanList.clear();
+            sourceBeanList.putAll(parsedSources);
+            searchSourceBeanList = new ArrayList<>();
+        }
+        if (!parsedSources.isEmpty()) {
             String home = Hawk.get(HawkConfig.HOME_API, "");
             SourceBean sh = getSource(home);
             if (sh == null) {
@@ -1681,17 +1715,19 @@ public class ApiConfig {
     }
 
     public SourceBean getSource(String key) {
-        if (!sourceBeanList.containsKey(key)) {
-            if ("push_agent".equals(key)) {
-                SourceBean sourceBean = new SourceBean();
-                sourceBean.setKey("push_agent");
-                sourceBean.setName("推送");
-                sourceBean.setType(-1);
-                return sourceBean;
+        synchronized (sourceLock) {
+            if (!sourceBeanList.containsKey(key)) {
+                if ("push_agent".equals(key)) {
+                    SourceBean sourceBean = new SourceBean();
+                    sourceBean.setKey("push_agent");
+                    sourceBean.setName("推送");
+                    sourceBean.setType(-1);
+                    return sourceBean;
+                }
+                return null;
             }
-            return null;
+            return sourceBeanList.get(key);
         }
-        return sourceBeanList.get(key);
     }
 
     public void setSourceBean(SourceBean sourceBean) {
@@ -1712,28 +1748,30 @@ public class ApiConfig {
     }
 
     public List<SourceBean> getSourceBeanList() {
-        return new ArrayList<>(sourceBeanList.values());
+        synchronized (sourceLock) {
+            return new ArrayList<>(sourceBeanList.values());
+        }
     }
     public List<SourceBean> getSwitchSourceBeanList() {
-        List<SourceBean> filteredList = new ArrayList<>();
-        for (SourceBean bean : sourceBeanList.values()) {
-            filteredList.add(bean);
+        synchronized (sourceLock) {
+            return new ArrayList<>(sourceBeanList.values());
         }
-        return filteredList;
     }
 
     private List<SourceBean> searchSourceBeanList;
     public List<SourceBean> getSearchSourceBeanList() {
-        if(searchSourceBeanList.isEmpty()){
-            LOG.i("echo-第一次getSearchSourceBeanList");
-            searchSourceBeanList = new ArrayList<>();
-            for (SourceBean bean : sourceBeanList.values()) {
-                if (bean.isSearchable()) {
-                    searchSourceBeanList.add(bean);
+        synchronized (sourceLock) {
+            if (searchSourceBeanList.isEmpty()) {
+                LOG.i("echo-第一次getSearchSourceBeanList");
+                searchSourceBeanList = new ArrayList<>();
+                for (SourceBean bean : sourceBeanList.values()) {
+                    if (bean.isSearchable()) {
+                        searchSourceBeanList.add(bean);
+                    }
                 }
             }
+            return new ArrayList<>(searchSourceBeanList);
         }
-        return searchSourceBeanList;
     }
 
     public List<ParseBean> getParseBeanList() {

@@ -111,10 +111,28 @@ public class SourceViewModel extends ViewModel {
         gson=new Gson();
     }
 
-    public static final ExecutorService spThreadPool = Executors.newSingleThreadExecutor();
-    private static final ExecutorService httpPrepareThreadPool = Executors.newFixedThreadPool(3);
+    private static final AtomicInteger SP_DISPATCH_SEQ = new AtomicInteger(1);
+    private static final AtomicInteger SPIDER_WORK_SEQ = new AtomicInteger(1);
+    private static final AtomicInteger HTTP_PREP_SEQ = new AtomicInteger(1);
 
-    //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象
+    public static final ExecutorService spThreadPool = Executors.newFixedThreadPool(3, runnable -> {
+        Thread thread = new Thread(runnable, "sp-dispatch-" + SP_DISPATCH_SEQ.getAndIncrement());
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final ExecutorService spiderPool = Executors.newFixedThreadPool(6, runnable -> {
+        Thread thread = new Thread(runnable, "spider-worker-" + SPIDER_WORK_SEQ.getAndIncrement());
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final ExecutorService httpPrepareThreadPool = Executors.newFixedThreadPool(3, runnable -> {
+        Thread thread = new Thread(runnable, "http-prepare-" + HTTP_PREP_SEQ.getAndIncrement());
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象（access-ordered，所有读写均由 SORT_CACHE_LOCK 保护）
+    private static final Object SORT_CACHE_LOCK = new Object();
     private static final Map<String, AbsSortXml> sortCache = new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Entry<String, AbsSortXml> eldest) {
@@ -129,16 +147,22 @@ public class SourceViewModel extends ViewModel {
             return;
         }
         if (!shouldBypassSortCache(sourceKey, sourceBean) && !hasActionSort(sortXml)) {
-            sortCache.put(sourceKey, sortXml);
+            synchronized (SORT_CACHE_LOCK) {
+                sortCache.put(sourceKey, sortXml);
+            }
         }
     }
 
     public static void clearSortCache(String sourceKey) {
-        sortCache.remove(sourceKey);
+        synchronized (SORT_CACHE_LOCK) {
+            sortCache.remove(sourceKey);
+        }
     }
 
     public static void clearRuntimeCache() {
-        sortCache.clear();
+        synchronized (SORT_CACHE_LOCK) {
+            sortCache.clear();
+        }
         extendCache.clear();
     }
 
@@ -256,7 +280,10 @@ public class SourceViewModel extends ViewModel {
         }
 
         if (!shouldBypassSortCache(sourceKey, sourceBean)) {
-            AbsSortXml cached = sortCache.get(sourceKey);
+            AbsSortXml cached;
+            synchronized (SORT_CACHE_LOCK) {
+                cached = sortCache.get(sourceKey);
+            }
             if (cached != null) {
                 int homeRec = Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC);
                 boolean shouldUseCache = (homeRec != 1) || (cached.videoList != null && !cached.videoList.isEmpty());
@@ -273,8 +300,7 @@ public class SourceViewModel extends ViewModel {
             Runnable waitResponse = new Runnable() {
                 @Override
                 public void run() {
-                    ExecutorService executor = Executors.newSingleThreadExecutor();
-                    Future<String> future = executor.submit(new Callable<String>() {
+                    Future<String> future = spiderPool.submit(new Callable<String>() {
                         @Override
                         public String call() throws Exception {
                             Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -291,6 +317,7 @@ public class SourceViewModel extends ViewModel {
                         e.printStackTrace();
                         future.cancel(true);
                     } catch (InterruptedException | ExecutionException e) {
+                        future.cancel(true);
                         Throwable cause = e.getCause();
                         LOG.i("echo--getSort-error--" + sourceBean.getKey() + "--" + e.getClass().getSimpleName() + "--" + (cause != null ? cause.getClass().getSimpleName() + ":" + cause.getMessage() : e.getMessage()));
                         e.printStackTrace();
@@ -320,11 +347,6 @@ public class SourceViewModel extends ViewModel {
                             }
                         } else {
                             postSortResult(sourceKey, null);
-                        }
-                        try {
-                            executor.shutdown();
-                        } catch (Throwable th) {
-                            th.printStackTrace();
                         }
                     }
                 }
@@ -491,8 +513,7 @@ public class SourceViewModel extends ViewModel {
             spThreadPool.execute(new Runnable() {
                 @Override
                 public void run() {
-                    ExecutorService executor = Executors.newSingleThreadExecutor();
-                    Future<String> future = executor.submit(new Callable<String>() {
+                    Future<String> future = spiderPool.submit(new Callable<String>() {
                         @Override
                         public String call() throws Exception {
                             Spider sp = ApiConfig.get().getCSP(homeSourceBean);
@@ -509,11 +530,11 @@ public class SourceViewModel extends ViewModel {
                         e.printStackTrace();
                         future.cancel(true);
                     } catch (InterruptedException | ExecutionException e) {
+                        future.cancel(true);
                         Throwable cause = e.getCause();
                         LOG.i("echo--getList-error--" + homeSourceBean.getKey() + "--" + e.getClass().getSimpleName() + "--" + (cause != null ? cause.getClass().getSimpleName() + ":" + cause.getMessage() : e.getMessage()));
                         e.printStackTrace();
                     } finally {
-                        executor.shutdown();
                         if (json != null) {
                             json(listResult, json,homeSourceBean.getKey());
                         } else {
@@ -630,8 +651,7 @@ public class SourceViewModel extends ViewModel {
             spThreadPool.execute(new Runnable() {
                 @Override
                 public void run() {
-                    ExecutorService executor = Executors.newSingleThreadExecutor();
-                    Future<String> future = executor.submit(new Callable<String>() {
+                    Future<String> future = spiderPool.submit(new Callable<String>() {
                         @Override
                         public String call() throws Exception {
                             Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -646,7 +666,6 @@ public class SourceViewModel extends ViewModel {
                     } catch (Throwable ignored) {
                         future.cancel(true);
                     } finally {
-                        executor.shutdown();
                         if (json != null) {
                             json(listResult, json, sourceBean.getKey());
                         } else {
@@ -723,8 +742,7 @@ public class SourceViewModel extends ViewModel {
             Runnable waitResponse = new Runnable() {
                 @Override
                 public void run() {
-                    ExecutorService executor = Executors.newSingleThreadExecutor();
-                    Future<String> future = executor.submit(new Callable<String>() {
+                    Future<String> future = spiderPool.submit(new Callable<String>() {
                         @Override
                         public String call() throws Exception {
                             Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -740,6 +758,7 @@ public class SourceViewModel extends ViewModel {
                         e.printStackTrace();
                         future.cancel(true);
                     } catch (InterruptedException | ExecutionException e) {
+                        future.cancel(true);
                         e.printStackTrace();
                     } finally {
                         if (sortJson != null) {
@@ -751,11 +770,6 @@ public class SourceViewModel extends ViewModel {
                             }
                         } else {
                             callback.done(null);
-                        }
-                        try {
-                            executor.shutdown();
-                        } catch (Throwable th) {
-                            th.printStackTrace();
                         }
                     }
                 }
@@ -838,8 +852,7 @@ public class SourceViewModel extends ViewModel {
             spThreadPool.execute(new Runnable() {
                 @Override
                 public void run() {
-                    ExecutorService executor = Executors.newSingleThreadExecutor();
-                    Future<String> future = executor.submit(new Callable<String>() {
+                    Future<String> future = spiderPool.submit(new Callable<String>() {
                         @Override
                         public String call() {
                             Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -863,10 +876,10 @@ public class SourceViewModel extends ViewModel {
                         LOG.i("echo--getDetail--timeout");
                         future.cancel(true);
                     } catch (Exception e) {
+                        future.cancel(true);
                         LOG.i("echo--getDetail--error: " + e.getMessage());
                     } finally {
                         json(detailResult, json, sourceBean.getKey());
-                        executor.shutdown();
                     }
                 }
             });
@@ -1177,8 +1190,7 @@ public class SourceViewModel extends ViewModel {
             spThreadPool.execute(new Runnable() {
                 @Override
                 public void run() {
-                    ExecutorService executor = Executors.newSingleThreadExecutor();
-                    Future<String> future = executor.submit(new Callable<String>() {
+                    Future<String> future = spiderPool.submit(new Callable<String>() {
                         @Override
                         public String call() throws Exception {
                             Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -1220,10 +1232,9 @@ public class SourceViewModel extends ViewModel {
                         postPlayResult(requestSeq, null);
                     } catch (Exception e) {
                         // 捕获其他异常
+                        future.cancel(true);
                         LOG.i("echo--getPlay--error: " + e.getMessage());
                         postPlayResult(requestSeq, null);
-                    } finally {
-                        executor.shutdown();
                     }
                 }
             });
@@ -1732,9 +1743,8 @@ public class SourceViewModel extends ViewModel {
                                 final AbsXml[] resData = {null};
 
                                 final CountDownLatch countDownLatch = new CountDownLatch(1);
-                                ExecutorService threadPool = Executors.newSingleThreadExecutor();
                                 String finalPushUrl = pushUrl;
-                                threadPool.execute(new Runnable() {
+                                Future<?> pushFuture = spiderPool.submit(new Runnable() {
                                     @Override
                                     public void run() {
                                         SourceBean sb = ApiConfig.get().getSource("push_agent");
@@ -1803,9 +1813,11 @@ public class SourceViewModel extends ViewModel {
                                     }
                                 });
                                 try {
-                                    countDownLatch.await(15, TimeUnit.SECONDS);
-                                    threadPool.shutdown();
+                                    if (!countDownLatch.await(15, TimeUnit.SECONDS)) {
+                                        pushFuture.cancel(true);
+                                    }
                                 } catch (InterruptedException e) {
+                                    pushFuture.cancel(true);
                                     e.printStackTrace();
                                 }
                                 if (resData[0] != null) {

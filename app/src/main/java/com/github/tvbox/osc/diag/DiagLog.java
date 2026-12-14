@@ -10,6 +10,7 @@ import android.util.Log;
 import org.json.JSONObject;
 import org.json.JSONArray;
 
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -53,6 +54,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.GZIPInputStream;
 
@@ -145,20 +147,39 @@ public final class DiagLog {
                 thread.setDaemon(true);
                 return thread;
             });
+    /** 独立标记写盘线程：避免与常驻读 logcat 的 PUMP 死锁导致 pendingMarkers 泄漏。 */
+    private static final java.util.concurrent.ExecutorService MARKER_WRITER =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "diag-log-writer");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static final ScheduledExecutorService SCHED =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "diag-log-upload");
                 thread.setDaemon(true);
                 return thread;
             });
+    /** 读写分离锁：FILE_LOCK 仅保护本地滚动日志文件缓冲与快照；UPLOAD_LOCK 串行化网络上传，绝不跨越网络持 FILE_LOCK。 */
+    private static final Object FILE_LOCK = new Object();
+    private static final Object UPLOAD_LOCK = new Object();
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
     /** 待写盘的标记（事件）队列；只在 DiagLog 内部使用。 */
     private static final java.util.concurrent.ConcurrentLinkedQueue<String> pendingMarkers =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static final AtomicInteger pendingMarkerCount = new AtomicInteger(0);
     private static final AtomicBoolean writerScheduled = new AtomicBoolean(false);
     /** 队列上限：宁可丢诊断标记，也不能让主线程等待磁盘。 */
     private static final int MAX_PENDING_MARKERS = 512;
+    private static final long FLUSH_INTERVAL_MS = 1_000L;
     private static final Charset UTF8 = Charset.forName("UTF-8");
+
+    /** 仅在 FILE_LOCK 内读写：复用 BufferedOutputStream 并缓存当前分片与字节数，避免逐行 listFiles + open/close。 */
+    private static File currentPartFile;
+    private static int currentPartIndex = -1;
+    private static long currentPartSize = 0L;
+    private static BufferedOutputStream currentWriter;
+    private static long lastFlushMs = 0L;
 
     private static Context app;
     private static String deviceId;
@@ -288,22 +309,24 @@ public final class DiagLog {
      * 由单线程写盘；队列满时丢弃而不是阻塞调用方。</p>
      */
     public static void event(String message) {
-        if (app == null) return;
+        if (app == null || message == null) return;
         Log.i("CarFeedback", message);
-        if (pendingMarkers.size() >= MAX_PENDING_MARKERS) return;
+        if (pendingMarkerCount.get() >= MAX_PENDING_MARKERS) return;
         pendingMarkers.offer(message);
+        pendingMarkerCount.incrementAndGet();
         scheduleMarkerWrite();
     }
 
-    /** 后台线程排空一批标记；失败不影响调用方。 */
+    /** 独立写盘线程排空标记队列；绝不投递到常驻 pumpLogcat 的 PUMP 线程。 */
     private static void scheduleMarkerWrite() {
         if (!writerScheduled.compareAndSet(false, true)) return;
         try {
-            PUMP.execute(() -> {
+            MARKER_WRITER.execute(() -> {
                 try {
                     for (int i = 0; i < 64; i++) {
                         String message = pendingMarkers.poll();
                         if (message == null) break;
+                        pendingMarkerCount.decrementAndGet();
                         writeMarker("EVENT " + message);
                     }
                 } catch (Throwable ignored) {
@@ -344,43 +367,97 @@ public final class DiagLog {
     }
 
     private static long totalBytes() {
-        File[] files = dir().listFiles((d, n) -> n.startsWith("part-") && n.endsWith(".log"));
-        long total = 0;
-        if (files != null) for (File f : files) total += f.length();
-        return total;
+        synchronized (FILE_LOCK) {
+            flushWriterLocked();
+            File[] files = dir().listFiles((d, n) -> n.startsWith("part-") && n.endsWith(".log"));
+            long total = 0;
+            if (files != null) for (File f : files) total += f.length();
+            return total;
+        }
     }
 
-    /** 追加一行并按需滚动；只保留 MAX_PARTS 片。 */
-    private static synchronized void append(byte[] line) {
+    /** 追加一行并按需滚动；保持缓冲写入与内存当前片状态，仅在初始化与 256 KiB 滚动时扫描目录。 */
+    private static void append(byte[] line) {
         if (app == null || line == null || line.length == 0) return;
-        try {
-            File dir = dir();
-            File[] parts = parts(dir);
-            File current;
-            int index;
-            if (parts.length == 0) {
-                index = 1;
-                current = new File(dir, partName(index));
-            } else {
-                index = partIndex(parts[parts.length - 1]);
-                current = parts[parts.length - 1];
-                if (current.length() + line.length > PART_BYTES) {
-                    index += 1;
-                    current = new File(dir, partName(index));
+        boolean needNewline = line[line.length - 1] != '\n';
+        int writeLen = line.length + (needNewline ? 1 : 0);
+        synchronized (FILE_LOCK) {
+            try {
+                File dir = dir();
+                ensureCurrentPartLocked(dir);
+                if (currentPartSize + writeLen > PART_BYTES) {
+                    rolloverPartLocked(dir);
                 }
-            }
-            try (FileOutputStream out = new FileOutputStream(current, true)) {
-                out.write(line);
-                if (line[line.length - 1] != '\n') out.write('\n');
-            }
-            for (File old : parts(dir)) {
-                if (partIndex(old) <= index - MAX_PARTS) {
-                    //noinspection ResultOfMethodCallIgnored
-                    old.delete();
+                if (currentWriter == null) {
+                    currentWriter = new BufferedOutputStream(new FileOutputStream(currentPartFile, true), 8192);
                 }
+                currentWriter.write(line);
+                if (needNewline) currentWriter.write('\n');
+                currentPartSize += writeLen;
+                long now = System.currentTimeMillis();
+                if (now - lastFlushMs >= FLUSH_INTERVAL_MS) {
+                    currentWriter.flush();
+                    lastFlushMs = now;
+                }
+            } catch (Throwable error) {
+                closeWriterLocked();
+                currentPartFile = null;
+                currentPartIndex = -1;
+                currentPartSize = 0L;
+                Log.w(TAG, "append failed: " + error.getClass().getSimpleName());
             }
-        } catch (Throwable error) {
-            Log.w(TAG, "append failed: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void ensureCurrentPartLocked(File dir) {
+        if (currentPartFile != null && currentPartIndex > 0) return;
+        File[] existing = parts(dir);
+        if (existing.length == 0) {
+            currentPartIndex = 1;
+            currentPartFile = new File(dir, partName(currentPartIndex));
+            currentPartSize = 0L;
+        } else {
+            currentPartFile = existing[existing.length - 1];
+            currentPartIndex = partIndex(currentPartFile);
+            currentPartSize = currentPartFile.length();
+        }
+    }
+
+    private static void rolloverPartLocked(File dir) {
+        closeWriterLocked();
+        currentPartIndex += 1;
+        currentPartFile = new File(dir, partName(currentPartIndex));
+        currentPartSize = 0L;
+        for (File old : parts(dir)) {
+            if (partIndex(old) <= currentPartIndex - MAX_PARTS) {
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
+            }
+        }
+    }
+
+    private static void flushWriterLocked() {
+        if (currentWriter != null) {
+            try {
+                currentWriter.flush();
+                lastFlushMs = System.currentTimeMillis();
+            } catch (Throwable ignored) {
+                closeWriterLocked();
+            }
+        }
+    }
+
+    private static void closeWriterLocked() {
+        if (currentWriter != null) {
+            try {
+                currentWriter.flush();
+            } catch (Throwable ignored) {
+            }
+            try {
+                currentWriter.close();
+            } catch (Throwable ignored) {
+            }
+            currentWriter = null;
         }
     }
 
@@ -673,7 +750,7 @@ public final class DiagLog {
     }
 
     /** 一键打包本地全部滚动日志 + 诊断录音分片 + 运行摘要，供本地 Download 导出或局域网 /diag.zip 下载。 */
-    public static synchronized File exportDiagnosticZip(Context context) {
+    public static File exportDiagnosticZip(Context context) {
         Context ctx = context != null ? context.getApplicationContext() : app;
         if (ctx == null) return null;
         File logDir = new File(ctx.getFilesDir(), "diaglog");
@@ -693,15 +770,18 @@ public final class DiagLog {
             zos.write(summary.getBytes(UTF8));
             zos.closeEntry();
 
-            // 2. Rolling log parts + pending meta
-            File[] logFiles = logDir.listFiles();
-            if (logFiles != null) {
-                Arrays.sort(logFiles, Comparator.comparing(File::getName));
-                for (File f : logFiles) {
-                    if (!f.isFile()) continue;
-                    String name = f.getName();
-                    if (name.endsWith(".log") || name.endsWith(".json") || name.equals("cursor.txt")) {
-                        addFileToZip(zos, "logs/" + name, f);
+            // 2. Rolling log parts + pending meta (briefly hold FILE_LOCK to flush & snapshot logs)
+            synchronized (FILE_LOCK) {
+                flushWriterLocked();
+                File[] logFiles = logDir.listFiles();
+                if (logFiles != null) {
+                    Arrays.sort(logFiles, Comparator.comparing(File::getName));
+                    for (File f : logFiles) {
+                        if (!f.isFile()) continue;
+                        String name = f.getName();
+                        if (name.endsWith(".log") || name.endsWith(".json") || name.equals("cursor.txt")) {
+                            addFileToZip(zos, "logs/" + name, f);
+                        }
                     }
                 }
             }
@@ -877,61 +957,69 @@ public final class DiagLog {
     /**
      * 组一批日志，落盘（body + meta）后再返回 true。已有 pending 时直接复用，
      * 不重新组批 —— 这正是「失败复用同一 batch / 同一请求体」。
+     * 仅在读取本地日志分片时短持 FILE_LOCK，gzip/JSON/落盘均在锁外执行。
      */
-    private static synchronized boolean prepareBatch(String reason) {
+    private static boolean prepareBatch(String reason) {
         if (pendingBody().isFile() && pendingMeta().isFile() && pendingBody().length() > 0) return true;
-        File[] parts = parts(dir());
-        if (parts.length == 0) return false;
-        String from = cursor;
-        int fromPart;
-        long fromOffset;
-        try {
-            fromPart = Integer.parseInt(from.substring(0, from.indexOf(':')));
-            fromOffset = Long.parseLong(from.substring(from.indexOf(':') + 1));
-        } catch (Exception error) {
-            fromPart = partIndex(parts[0]);
-            fromOffset = 0;
-            from = fromPart + ":0";
-        }
-        if (fromPart < partIndex(parts[0])) {
-            fromPart = partIndex(parts[0]);
-            fromOffset = 0;
-            from = fromPart + ":0";
-        }
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        outer:
-        for (File part : parts) {
-            int idx = partIndex(part);
-            if (idx < fromPart) continue;
-            long skip = idx == fromPart ? Math.min(fromOffset, part.length()) : 0L;
-            try (FileInputStream in = new FileInputStream(part)) {
-                long left = skip;
-                while (left > 0) {
-                    long n = in.skip(left);
-                    if (n <= 0) break;
-                    left -= n;
-                }
-                byte[] chunk = new byte[8192];
-                int read;
-                while ((read = in.read(chunk)) > 0) {
-                    int room = MAX_RAW_LOG_BYTES - buffer.size();
-                    if (room <= 0) break outer;
-                    int take = Math.min(room, read);
-                    buffer.write(chunk, 0, take);
-                    if (take < read) break outer;
-                }
-            } catch (Throwable error) {
-                Log.w(TAG, "read part failed: " + error.getClass().getSimpleName());
-                return false;
+        final String from;
+        final byte[] logBytes;
+        final String nextCursor;
+        synchronized (FILE_LOCK) {
+            flushWriterLocked();
+            File[] parts = parts(dir());
+            if (parts.length == 0) return false;
+            String cur = cursor;
+            int fromPart;
+            long fromOffset;
+            try {
+                fromPart = Integer.parseInt(cur.substring(0, cur.indexOf(':')));
+                fromOffset = Long.parseLong(cur.substring(cur.indexOf(':') + 1));
+            } catch (Exception error) {
+                fromPart = partIndex(parts[0]);
+                fromOffset = 0;
+                cur = fromPart + ":0";
             }
+            if (fromPart < partIndex(parts[0])) {
+                fromPart = partIndex(parts[0]);
+                fromOffset = 0;
+                cur = fromPart + ":0";
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            outer:
+            for (File part : parts) {
+                int idx = partIndex(part);
+                if (idx < fromPart) continue;
+                long skip = idx == fromPart ? Math.min(fromOffset, part.length()) : 0L;
+                try (FileInputStream in = new FileInputStream(part)) {
+                    long left = skip;
+                    while (left > 0) {
+                        long n = in.skip(left);
+                        if (n <= 0) break;
+                        left -= n;
+                    }
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    while ((read = in.read(chunk)) > 0) {
+                        int room = MAX_RAW_LOG_BYTES - buffer.size();
+                        if (room <= 0) break outer;
+                        int take = Math.min(room, read);
+                        buffer.write(chunk, 0, take);
+                        if (take < read) break outer;
+                    }
+                } catch (Throwable error) {
+                    Log.w(TAG, "read part failed: " + error.getClass().getSimpleName());
+                    return false;
+                }
+            }
+            byte[] raw = buffer.toByteArray();
+            int end = raw.length;
+            while (end > 0 && raw[end - 1] != '\n') end--;
+            if (end == 0) return false;
+            logBytes = Arrays.copyOf(raw, end);
+            from = cur;
+            nextCursor = advanceCursor(from, end);
+            if (nextCursor.equals(from)) return false;  // 没有推进就不组批，避免死循环
         }
-        byte[] raw = buffer.toByteArray();
-        int end = raw.length;
-        while (end > 0 && raw[end - 1] != '\n') end--;
-        if (end == 0) return false;
-        byte[] logBytes = Arrays.copyOf(raw, end);
-        String nextCursor = advanceCursor(from, end);
-        if (nextCursor.equals(from)) return false;  // 没有推进就不组批，避免死循环
         String batch = "b-" + from.replace(':', '.') + "-" + nextCursor.replace(':', '.')
                 + "-" + sha256Hex(logBytes);
         try {
@@ -1022,62 +1110,64 @@ public final class DiagLog {
         try { Thread.sleep(ms); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
     }
 
-    /** 发送已持久化的 pending 批；只有严格判据全过才推进游标。 */
-    private static synchronized void uploadDue(boolean force, String reason) {
-        if (app == null) return;
-        if (pendingIndex().isFile() && pendingIndex().length() > 0) {
-            retryPendingPublicIndex();
+    /** 发送已持久化的 pending 批；只持 UPLOAD_LOCK，绝不阻塞本地日志 append/pumpLogcat。 */
+    private static void uploadDue(boolean force, String reason) {
+        synchronized (UPLOAD_LOCK) {
+            if (app == null) return;
             if (pendingIndex().isFile() && pendingIndex().length() > 0) {
-                Log.w(TAG, "public index pending; hold next batch");
-                return;
+                retryPendingPublicIndex();
+                if (pendingIndex().isFile() && pendingIndex().length() > 0) {
+                    Log.w(TAG, "public index pending; hold next batch");
+                    return;
+                }
             }
-        }
-        if (!prepareBatch(reason)) return;
-        byte[] body;
-        JSONObject meta;
-        try {
-            body = readBytes(pendingBody());
-            meta = new JSONObject(readAll(new FileInputStream(pendingMeta())));
-            if (!sha256Hex(body).equals(meta.optString("sha256", ""))) {
-                Log.w(TAG, "pending checksum mismatch, drop and regroup");
+            if (!prepareBatch(reason)) return;
+            byte[] body;
+            JSONObject meta;
+            try {
+                body = readBytes(pendingBody());
+                meta = new JSONObject(readAll(new FileInputStream(pendingMeta())));
+                if (!sha256Hex(body).equals(meta.optString("sha256", ""))) {
+                    Log.w(TAG, "pending checksum mismatch, drop and regroup");
+                    clearPending();
+                    return;
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "pending unreadable: " + error.getClass().getSimpleName());
                 clearPending();
                 return;
             }
-        } catch (Throwable error) {
-            Log.w(TAG, "pending unreadable: " + error.getClass().getSimpleName());
+            final String batch = meta.optString("batch", "");
+            final String sentCursor = meta.optString("cursor", "");
+            final String nextCursor = meta.optString("nextCursor", "");
+            if (batch.isEmpty() || nextCursor.isEmpty()) {
+                clearPending();
+                return;
+            }
+            String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
+            // 主通道（阿里云）→ 备用（R2）：谁成功就把 activeBase 粘在谁上面，索引链接才不会指错主机。
+            if (!putPublicObject(objectKey, body, "application/gzip")) {
+                Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError);
+                if (!force) lastAttemptMs = System.currentTimeMillis();
+                return;  // pending 保留，下次原样重发
+            }
+            // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
+            if (publishLatestIndex(body, objectKey)) {
+                lastError = "";
+            } else {
+                Log.w(TAG, "latest index update failed key=" + objectKey);
+            }
+            cursor = nextCursor;
+            saveCursor(nextCursor);
             clearPending();
-            return;
-        }
-        final String batch = meta.optString("batch", "");
-        final String sentCursor = meta.optString("cursor", "");
-        final String nextCursor = meta.optString("nextCursor", "");
-        if (batch.isEmpty() || nextCursor.isEmpty()) {
-            clearPending();
-            return;
-        }
-        String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
-        // 主通道（阿里云）→ 备用（R2）：谁成功就把 activeBase 粘在谁上面，索引链接才不会指错主机。
-        if (!putPublicObject(objectKey, body, "application/gzip")) {
-            Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError);
+            lastUploadMs = System.currentTimeMillis();
+            writeMarker("upload ok key=" + objectKey + " bytes=" + body.length
+                    + " cursor=" + nextCursor + " base=" + activeBase);
+            // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
+            CabinAudioRecorder.get().retryPendingUploads();
+            // 这一批读满说明还有积压：下一个 tick 立即续传。
+            if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
             if (!force) lastAttemptMs = System.currentTimeMillis();
-            return;  // pending 保留，下次原样重发
         }
-        // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
-        if (publishLatestIndex(body, objectKey)) {
-            lastError = "";
-        } else {
-            Log.w(TAG, "latest index update failed key=" + objectKey);
-        }
-        cursor = nextCursor;
-        saveCursor(nextCursor);
-        clearPending();
-        lastUploadMs = System.currentTimeMillis();
-        writeMarker("upload ok key=" + objectKey + " bytes=" + body.length
-                + " cursor=" + nextCursor + " base=" + activeBase);
-        // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
-        CabinAudioRecorder.get().retryPendingUploads();
-        // 这一批读满说明还有积压：下一个 tick 立即续传。
-        if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
-        if (!force) lastAttemptMs = System.currentTimeMillis();
     }
 }

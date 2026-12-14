@@ -91,8 +91,8 @@ public class PlayerHelper {
         }
         // Keep IJK's decoder consumer stable even when effects are off (identity OES).
         if (playerType == 1 || CarEnhance.useEnhanceRenderView(videoView)) {
-            renderViewFactory = GlEnhanceRenderViewFactory.create(CarEnhance.videoMode(),
-                    CarEnhance.videoSrEnabled(), CarEnhance.videoInterpEnabled());
+            renderViewFactory = GlEnhanceRenderViewFactory.createTiers(CarEnhance.videoMode(),
+                    CarEnhance.srTier(), CarEnhance.memcTier());
         }
         if(videoView!=null){
             videoView.setPlayerFactory(playerFactory);
@@ -143,8 +143,8 @@ public class PlayerHelper {
         }
         // Keep IJK's decoder consumer stable even when effects are off (identity OES).
         if (playType == 1 || CarEnhance.useEnhanceRenderView(videoView)) {
-            renderViewFactory = GlEnhanceRenderViewFactory.create(CarEnhance.videoMode(),
-                    CarEnhance.videoSrEnabled(), CarEnhance.videoInterpEnabled());
+            renderViewFactory = GlEnhanceRenderViewFactory.createTiers(CarEnhance.videoMode(),
+                    CarEnhance.srTier(), CarEnhance.memcTier());
         }
         videoView.setPlayerFactory(playerFactory);
         videoView.setRenderViewFactory(renderViewFactory);

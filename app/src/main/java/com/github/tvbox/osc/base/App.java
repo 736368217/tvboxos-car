@@ -61,9 +61,11 @@ public class App extends MultiDexApplication {
                 .setSupportDP(false)
                 .setSupportSP(false)
                 .setSupportSubunits(Subunits.MM);
-        PlayerHelper.init();
+        // r113：B01 为纯 EXO 引擎，冷启动跳过无用的 IJK .so / J4A 原生库加载；清理缓存异步执行。
         QuickJSLoader.init();
-        FileUtils.cleanPlayerCache();
+        Thread cleanCacheThread = new Thread(FileUtils::cleanPlayerCache, "clean-player-cache");
+        cleanCacheThread.setDaemon(true);
+        cleanCacheThread.start();
         registerForegroundCallbacks();
     }
 

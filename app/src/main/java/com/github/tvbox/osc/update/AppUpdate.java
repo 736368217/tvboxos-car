@@ -569,6 +569,25 @@ public final class AppUpdate {
                     + " candidates=" + candidates.length + " first=" + (candidates.length > 0 ? candidates[0] : "-"));
             delete(target);
             List<String> failures = new ArrayList<>();
+            // 若上一次下载已完成全部字节但中断在重命名/校验前，直接进入收口校验，避免 break 跳过 onDone()。
+            if (info.apkSize > 0 && partial.exists() && partial.length() >= info.apkSize) {
+                if (partial.length() > info.apkSize) {
+                    Log.w(TAG, "partial oversized len=" + partial.length() + " expected=" + info.apkSize + ", reset");
+                    delete(partial);
+                } else {
+                    try {
+                        if (finalizePartialApk(appContext, partial, target, info, callback)) {
+                            return;
+                        }
+                    } catch (Exception error) {
+                        String message = error.getClass().getSimpleName()
+                                + (error.getMessage() == null ? "" : (": " + error.getMessage()));
+                        failures.add(message);
+                        Log.w(TAG, "finalize complete partial failed: " + message);
+                        delete(partial);
+                    }
+                }
+            }
             // 多轮：弱网下单个地址断流很常见，第二轮会把没下完的部分用 Range 续上，
             // 而不是像以前那样一失败就删掉重下 50 MB。
             for (int pass = 0; pass < DOWNLOAD_PASSES; pass++) {
@@ -579,44 +598,20 @@ public final class AppUpdate {
                         return;
                     }
                     long already = partial.exists() ? partial.length() : 0L;
-                    // 已经拿到完整体积就不用再请求了
-                    if (info.apkSize > 0 && already >= info.apkSize) break;
+                    if (info.apkSize > 0 && already > info.apkSize) {
+                        delete(partial);
+                        already = 0L;
+                    }
                     try {
-                        Log.i(TAG, "download try pass=" + (pass + 1) + " " + (i + 1) + "/" + candidates.length
-                                + " resume_from=" + already + " url=" + url);
-                        transfer(task, url, partial, info, target, callback,
-                                i < candidates.length - 1 || pass < DOWNLOAD_PASSES - 1);
-                        if (partial.length() < MIN_APK_BYTES) {
-                            delete(partial);
-                            throw new IOException("内容过小（" + (partial.exists() ? partial.length() : 0) + " 字节），可能是错误页");
+                        if (info.apkSize <= 0 || already < info.apkSize) {
+                            Log.i(TAG, "download try pass=" + (pass + 1) + " " + (i + 1) + "/" + candidates.length
+                                    + " resume_from=" + already + " url=" + url);
+                            transfer(task, url, partial, info, target, callback,
+                                    i < candidates.length - 1 || pass < DOWNLOAD_PASSES - 1);
                         }
-                        if (!partial.renameTo(target)) {
-                            throw new IOException("无法重命名到 " + target.getName());
-                        }
-                        post(() -> callback.onProgress(target.length(), target.length()));
-                        if (info.sha256 != null && info.sha256.length() == 64) {
-                            String actual = sha256(target);
-                            if (!actual.equalsIgnoreCase(info.sha256)) {
-                                delete(target);
-                                delete(partial);
-                                Log.w(TAG, "sha256 mismatch expected=" + info.sha256
-                                        + " actual=" + actual);
-                                post(() -> callback.onError("安装包校验失败（SHA-256 不一致），已删除，请重试"));
-                                return;
-                            }
-                            Log.i(TAG, "sha256 ok " + actual);
-                        }
-                        String problem = verify(appContext, target);
-                        if (problem != null) {
-                            delete(target);
-                            // 连半成品一起删：包名/签名/版本对不上时，续传也补不回来。
-                            delete(partial);
-                            Log.w(TAG, "verify failed: " + problem);
-                            post(() -> callback.onError(problem));
+                        if (finalizePartialApk(appContext, partial, target, info, callback)) {
                             return;
                         }
-                        post(() -> callback.onDone(target));
-                        return;
                     } catch (Exception error) {
                         String message = error.getClass().getSimpleName()
                                 + (error.getMessage() == null ? "" : (": " + error.getMessage()));
@@ -634,6 +629,46 @@ public final class AppUpdate {
                     + (kept > 0 ? "。已保留 " + (kept / 1024 / 1024) + " MB，重试会接着下。" : "")));
         });
         return task;
+    }
+
+    /**
+     * 校验已落盘的 .part 文件并完成重命名、SHA-256、签名/版本校验与回调。
+     * 返回 true 表示本次下载流程已终结（成功或不可恢复的校验失败）；抛出 IOException 表示可继续尝试候选源。
+     */
+    private static boolean finalizePartialApk(Context appContext, File partial, File target,
+                                              Info info, DownloadCallback callback) throws IOException {
+        long partialBytes = partial.exists() ? partial.length() : 0L;
+        if (partialBytes < MIN_APK_BYTES) {
+            delete(partial);
+            throw new IOException("内容过小（" + partialBytes + " 字节），可能是错误页");
+        }
+        if (!partial.renameTo(target)) {
+            throw new IOException("无法重命名到 " + target.getName());
+        }
+        post(() -> callback.onProgress(target.length(), target.length()));
+        if (info.sha256 != null && info.sha256.length() == 64) {
+            String actual = sha256(target);
+            if (!actual.equalsIgnoreCase(info.sha256)) {
+                delete(target);
+                delete(partial);
+                Log.w(TAG, "sha256 mismatch expected=" + info.sha256
+                        + " actual=" + actual);
+                post(() -> callback.onError("安装包校验失败（SHA-256 不一致），已删除，请重试"));
+                return true;
+            }
+            Log.i(TAG, "sha256 ok " + actual);
+        }
+        String problem = verify(appContext, target);
+        if (problem != null) {
+            delete(target);
+            // 连半成品一起删：包名/签名/版本对不上时，续传也补不回来。
+            delete(partial);
+            Log.w(TAG, "verify failed: " + problem);
+            post(() -> callback.onError(problem));
+            return true;
+        }
+        post(() -> callback.onDone(target));
+        return true;
     }
 
     /**

@@ -189,6 +189,12 @@ public class OkGoHelper {
             e.printStackTrace();
         }
 
+        String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
+        if (dohUrl.isEmpty()) {
+            dnsOverHttps = null;
+            return;
+        }
+
         OkHttpClient.Builder builder = new OkHttpClient.Builder();
         builder.proxySelector(proxySelector());
         builder.proxyAuthenticator(proxyAuthenticator());
@@ -208,11 +214,7 @@ public class OkGoHelper {
         }
         builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 100 * 1024 * 1024));
         OkHttpClient dohClient = builder.build();
-        String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
-//        if (!dohUrl.isEmpty()) is_doh = true;
-//        LOG.i("echo-initDnsOverHttps dohUrl:"+dohUrl);
-//        LOG.i("echo-initDnsOverHttps ips:"+ips);
-        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).bootstrapDnsHosts((ips!=null && !dohUrl.equals("https://doh.pub/dns-query"))?DohIps(ips):null).build();
+        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(HttpUrl.get(dohUrl)).bootstrapDnsHosts((ips!=null && !dohUrl.equals("https://doh.pub/dns-query"))?DohIps(ips):null).build();
     }
 
     // 自定义 DNS 解析器
@@ -348,16 +350,16 @@ public class OkGoHelper {
         HttpHeaders.setUserAgent(Version.userAgent());
 
         OkHttpClient okHttpClient = builder.build();
+        okHttpClient.dispatcher().setMaxRequestsPerHost(10);
         OkGo.getInstance().setOkHttpClient(okHttpClient);
 
         defaultClient = okHttpClient;
-
-        builder.followRedirects(false);
-        builder.followSslRedirects(false);
-        noRedirectClient = builder.build();
+        noRedirectClient = okHttpClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build();
 
         initExoOkHttpClient();
-        initPicasso(okHttpClient);
     }
 
     public static synchronized void reloadDns() {
@@ -393,17 +395,19 @@ public class OkGoHelper {
         HttpHeaders.setUserAgent(Version.userAgent());
 
         OkHttpClient okHttpClient = builder.build();
+        okHttpClient.dispatcher().setMaxRequestsPerHost(10);
         OkGo.getInstance().setOkHttpClient(okHttpClient);
 
         defaultClient = okHttpClient;
-
-        builder.followRedirects(false);
-        builder.followSslRedirects(false);
-        noRedirectClient = builder.build();
+        noRedirectClient = okHttpClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build();
 
         initExoOkHttpClient();
         Parser.resetHttpClient();
         com.github.catvod.net.OkHttp.resetClient();
+        PlainHttp.reloadAppStack();
     }
 
     static void initPicasso(OkHttpClient client) {

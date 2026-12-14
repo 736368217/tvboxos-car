@@ -10,6 +10,7 @@ import com.github.tvbox.osc.util.LOG;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.DefaultRenderersFactory;
+import com.google.android.exoplayer2.ExoPlaybackException;
 import com.google.android.exoplayer2.audio.AudioProcessor;
 import com.google.android.exoplayer2.audio.AudioSink;
 import com.google.android.exoplayer2.audio.DefaultAudioSink;
@@ -17,9 +18,13 @@ import com.google.android.exoplayer2.Format;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.Renderer;
+import com.google.android.exoplayer2.RendererCapabilities;
+import com.google.android.exoplayer2.RendererConfiguration;
 import com.google.android.exoplayer2.RenderersFactory;
 import com.google.android.exoplayer2.Tracks;
+import com.google.android.exoplayer2.analytics.PlayerId;
 import com.google.android.exoplayer2.decoder.DecoderCounters;
+import com.google.android.exoplayer2.source.SampleStream;
 import com.google.android.exoplayer2.source.TrackGroup;
 import com.google.android.exoplayer2.source.TrackGroupArray;
 import com.google.android.exoplayer2.text.Cue;
@@ -28,13 +33,12 @@ import com.google.android.exoplayer2.text.CueGroup;
 import com.google.android.exoplayer2.text.TextOutput;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.trackselection.MappingTrackSelector;
+import com.google.android.exoplayer2.util.MediaClock;
 import com.google.android.exoplayer2.util.MimeTypes;
 
+import java.io.IOException;
 import java.util.ArrayList;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -391,6 +395,8 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public void release() {
         resetBufferingRecovery();
+        clearAudioGainProcessors();
+        onCuesListener = null;
         super.release();
         bufferingHandler = null;
     }
@@ -771,9 +777,7 @@ public class ExoPlayer extends ExoMediaPlayer {
             super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out);
             for (int i = firstRendererIndex; i < out.size(); i++) {
                 Renderer renderer = out.get(i);
-                out.set(i, (Renderer) Proxy.newProxyInstance(Renderer.class.getClassLoader(),
-                        new Class<?>[]{Renderer.class},
-                        new SubtitleOffsetRendererHandler(renderer, subtitleDelayProvider)));
+                out.set(i, new SubtitleOffsetRenderer(renderer, subtitleDelayProvider));
             }
         }
 
@@ -807,29 +811,72 @@ public class ExoPlayer extends ExoMediaPlayer {
         }
     }
 
-    private static final class SubtitleOffsetRendererHandler implements InvocationHandler {
-        private final Renderer renderer;
+    /**
+     * 直接委托实现字幕偏移，替代动态 Proxy + 100 Hz args.clone()/反射调用；
+     * delayUs == 0 时零额外开销直传 positionUs。
+     */
+    private static final class SubtitleOffsetRenderer implements Renderer {
+        private final Renderer delegate;
         private final SubtitleDelayProvider subtitleDelayProvider;
 
-        SubtitleOffsetRendererHandler(Renderer renderer, SubtitleDelayProvider subtitleDelayProvider) {
-            this.renderer = renderer;
+        SubtitleOffsetRenderer(Renderer delegate, SubtitleDelayProvider subtitleDelayProvider) {
+            this.delegate = delegate;
             this.subtitleDelayProvider = subtitleDelayProvider;
         }
 
+        @Override public String getName() { return delegate.getName(); }
+        @Override public int getTrackType() { return delegate.getTrackType(); }
+        @Override public RendererCapabilities getCapabilities() { return delegate.getCapabilities(); }
+        @Override public void init(int index, PlayerId playerId) { delegate.init(index, playerId); }
+        @Override public MediaClock getMediaClock() { return delegate.getMediaClock(); }
+        @Override public int getState() { return delegate.getState(); }
+
         @Override
-        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-            Object[] invokeArgs = args;
-            if ("render".equals(method.getName()) && args != null && args.length > 0
-                    && args[0] instanceof Long) {
-                invokeArgs = args.clone();
-                long positionUs = (Long) invokeArgs[0];
-                invokeArgs[0] = Math.max(0, positionUs - subtitleDelayProvider.getDelayUs());
-            }
-            try {
-                return method.invoke(renderer, invokeArgs);
-            } catch (InvocationTargetException e) {
-                throw e.getCause();
-            }
+        public void enable(RendererConfiguration configuration, Format[] formats, SampleStream stream,
+                           long positionUs, boolean joining, boolean mayRenderStartOfStream,
+                           long startPositionUs, long offsetUs) throws ExoPlaybackException {
+            delegate.enable(configuration, formats, stream, positionUs, joining,
+                    mayRenderStartOfStream, startPositionUs, offsetUs);
+        }
+
+        @Override public void start() throws ExoPlaybackException { delegate.start(); }
+
+        @Override
+        public void replaceStream(Format[] formats, SampleStream stream, long startPositionUs, long offsetUs)
+                throws ExoPlaybackException {
+            delegate.replaceStream(formats, stream, startPositionUs, offsetUs);
+        }
+
+        @Override public SampleStream getStream() { return delegate.getStream(); }
+        @Override public boolean hasReadStreamToEnd() { return delegate.hasReadStreamToEnd(); }
+        @Override public long getReadingPositionUs() { return delegate.getReadingPositionUs(); }
+        @Override public void setCurrentStreamFinal() { delegate.setCurrentStreamFinal(); }
+        @Override public boolean isCurrentStreamFinal() { return delegate.isCurrentStreamFinal(); }
+        @Override public void maybeThrowStreamError() throws IOException { delegate.maybeThrowStreamError(); }
+        @Override public void resetPosition(long positionUs) throws ExoPlaybackException { delegate.resetPosition(positionUs); }
+
+        @Override
+        public void setPlaybackSpeed(float currentPlaybackSpeed, float targetPlaybackSpeed) throws ExoPlaybackException {
+            delegate.setPlaybackSpeed(currentPlaybackSpeed, targetPlaybackSpeed);
+        }
+
+        @Override
+        public void render(long positionUs, long elapsedRealtimeUs) throws ExoPlaybackException {
+            long delayUs = subtitleDelayProvider.getDelayUs();
+            long adjustedUs = delayUs == 0L ? positionUs : Math.max(0L, positionUs - delayUs);
+            delegate.render(adjustedUs, elapsedRealtimeUs);
+        }
+
+        @Override public boolean isReady() { return delegate.isReady(); }
+        @Override public boolean isEnded() { return delegate.isEnded(); }
+        @Override public void stop() { delegate.stop(); }
+        @Override public void disable() { delegate.disable(); }
+        @Override public void reset() { delegate.reset(); }
+        @Override public void release() { delegate.release(); }
+
+        @Override
+        public void handleMessage(int messageType, Object message) throws ExoPlaybackException {
+            delegate.handleMessage(messageType, message);
         }
     }
 }

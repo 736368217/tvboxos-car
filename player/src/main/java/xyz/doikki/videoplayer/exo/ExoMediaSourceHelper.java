@@ -31,9 +31,9 @@ public final class ExoMediaSourceHelper {
     private static ExoMediaSourceHelper sInstance;
 
     private final Context mAppContext;
-    private OkHttpDataSource.Factory mHttpDataSourceFactory;
     private Cache mCache;
-    private OkHttpClient mClient;
+    private volatile OkHttpClient mClient;
+    private volatile OkHttpClient mFallbackClient;
 
     private ExoMediaSourceHelper(Context context) {
         mAppContext = context.getApplicationContext();
@@ -52,7 +52,6 @@ public final class ExoMediaSourceHelper {
 
     public void setOkClient(OkHttpClient client) {
         mClient = client;
-        mHttpDataSourceFactory = null;
     }
 
     public MediaSource getMediaSource(String uri) {
@@ -83,13 +82,13 @@ public final class ExoMediaSourceHelper {
         } else if ("rtsp".equals(contentUri.getScheme())) {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
+        OkHttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
         DataSource.Factory factory;
         if (isCache) {
-            factory = getCacheDataSourceFactory();
+            factory = getCacheDataSourceFactory(httpFactory);
         } else {
-            factory = getDataSourceFactory();
+            factory = getDataSourceFactory(httpFactory);
         }
-        applyHeaders(headers);
         switch (contentType) {
             case C.TYPE_DASH:
                 return new DashMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
@@ -170,13 +169,13 @@ public final class ExoMediaSourceHelper {
                 || path.endsWith(".amr");
     }
 
-    private DataSource.Factory getCacheDataSourceFactory() {
+    private DataSource.Factory getCacheDataSourceFactory(OkHttpDataSource.Factory httpFactory) {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory())
+                .setUpstreamDataSourceFactory(getDataSourceFactory(httpFactory))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -200,25 +199,38 @@ public final class ExoMediaSourceHelper {
      *
      * @return A new DataSource factory.
      */
-    private DataSource.Factory getDataSourceFactory() {
-        return new com.google.android.exoplayer2.upstream.DefaultDataSourceFactory(mAppContext, getHttpDataSourceFactory());
+    private DataSource.Factory getDataSourceFactory(OkHttpDataSource.Factory httpFactory) {
+        return new com.google.android.exoplayer2.upstream.DefaultDataSourceFactory(mAppContext, httpFactory);
+    }
+
+    private OkHttpClient getOrCreateClient() {
+        OkHttpClient client = mClient;
+        if (client != null) return client;
+        OkHttpClient fallback = mFallbackClient;
+        if (fallback == null) {
+            synchronized (this) {
+                fallback = mFallbackClient;
+                if (fallback == null) {
+                    fallback = new OkHttpClient.Builder().build();
+                    mFallbackClient = fallback;
+                }
+            }
+        }
+        return fallback;
     }
 
     /**
-     * Returns a new HttpDataSource factory.
-     *
-     * @return A new HttpDataSource factory.
+     * 为每个 MediaSource 分配独立的 OkHttpDataSource.Factory（共享底层 OkHttpClient），
+     * 避免并发预加载/切线路时覆盖正在播放流的 User-Agent / Referer / Cookie 请求头。
      */
-    private OkHttpDataSource.Factory getHttpDataSourceFactory() {
-        if (mHttpDataSourceFactory == null) {
-            OkHttpClient client = mClient != null ? mClient : new OkHttpClient.Builder().build();
-            mHttpDataSourceFactory = new OkHttpDataSource.Factory(client)
-                    .setTransferListener(ExoTransferSpeedTracker.get());
-        }
-        return mHttpDataSourceFactory;
+    private OkHttpDataSource.Factory createHttpDataSourceFactory(Map<String, String> headers) {
+        OkHttpDataSource.Factory factory = new OkHttpDataSource.Factory(getOrCreateClient())
+                .setTransferListener(ExoTransferSpeedTracker.get());
+        applyHeaders(factory, headers);
+        return factory;
     }
 
-    private void applyHeaders(Map<String, String> headers) {
+    private static void applyHeaders(OkHttpDataSource.Factory factory, Map<String, String> headers) {
         Map<String, String> requestHeaders = new HashMap<>();
         String userAgent = null;
         if (headers != null && headers.size() > 0) {
@@ -238,8 +250,8 @@ public final class ExoMediaSourceHelper {
                 }
             }
         }
-        mHttpDataSourceFactory.setUserAgent(userAgent);
-        mHttpDataSourceFactory.setDefaultRequestProperties(requestHeaders);
+        factory.setUserAgent(userAgent);
+        factory.setDefaultRequestProperties(requestHeaders);
     }
 
     public void setCache(Cache cache) {

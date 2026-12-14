@@ -162,14 +162,31 @@ public final class CoverStore {
         }
     }
 
-    /** 已缓存的本地文件；没有则返回 null。命中会 touch 一下用于 LRU 淘汰。 */
+    private static final long TOUCH_THROTTLE_MS = 60_000L;
+
+    /** 避免在主线程或高频命中时同步写 mtime；超过 60s 才投递后台 touch。 */
+    private static void touchAsync(final File file) {
+        if (file == null) return;
+        final long now = System.currentTimeMillis();
+        if (now - file.lastModified() < TOUCH_THROTTLE_MS) return;
+        POOL.execute(() -> {
+            try {
+                if (file.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.setLastModified(System.currentTimeMillis());
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    /** 已缓存的本地文件；没有则返回 null。命中会后台 touch 用于 LRU 淘汰。 */
     public static File localFile(android.content.Context context, String pic) {
         String name = CoverKey.fileName(pic);
         if (name == null || !CoverKey.isValidFileName(name)) return null;
         File file = new File(dir(context), name);
         if (!isReadableImage(file)) return null;
-        //noinspection ResultOfMethodCallIgnored
-        file.setLastModified(System.currentTimeMillis());
+        touchAsync(file);
         return file;
     }
 
@@ -185,8 +202,7 @@ public final class CoverStore {
         if (contentName == null || !CoverKey.isValidFileName(contentName)) return "";
         File file = new File(dir(context), contentName);
         if (!isReadableImage(file)) return "";
-        //noinspection ResultOfMethodCallIgnored
-        file.setLastModified(System.currentTimeMillis());
+        touchAsync(file);
         return file.getAbsolutePath();
     }
 
@@ -216,7 +232,7 @@ public final class CoverStore {
         });
     }
 
-    /** 按「URL → 片名+来源」两级查找本地缓存。 */
+    /** 按「URL → 片名+来源」两级查找本地缓存。不持 FILE_LOCK、不在线同步复制。 */
     public static File findLocal(android.content.Context context, String pic, String name, String sourceKey) {
         File byUrl = localFile(context, pic);
         if (byUrl != null) return byUrl;
@@ -226,18 +242,9 @@ public final class CoverStore {
         if (!isReadableImage(byContent)) return null;
         String urlName = CoverKey.fileName(pic);
         if (urlName != null && CoverKey.isValidFileName(urlName)) {
-            File copy = new File(dir(context), urlName);
-            if (!copy.exists()) {
-                try {
-                    synchronized (FILE_LOCK) {
-                        copyWithMarker(copy, byContent);
-                    }
-                } catch (Exception ignored) {
-                }
-            }
+            reindex(context, pic, byContent.getAbsolutePath());
         }
-        //noinspection ResultOfMethodCallIgnored
-        byContent.setLastModified(System.currentTimeMillis());
+        touchAsync(byContent);
         return byContent;
     }
 
@@ -271,46 +278,51 @@ public final class CoverStore {
         remember(context, pic, name, sourceKey, null);
     }
 
-    /** 同上，但落盘成功后主线程回调 {@code onReady}。 */
+    /** 同上，但落盘成功后主线程回调 {@code onReady}。所有磁盘检查、复制与下载均在后台执行。 */
     public static void remember(final android.content.Context context, final String pic,
                                 final String name, final String sourceKey, final Runnable onReady) {
         if (context == null) return;
         final android.content.Context app = context.getApplicationContext();
-        String name2 = CoverKey.fileName(pic);
+        final String name2 = CoverKey.fileName(pic);
         if (name2 == null || !CoverKey.isValidFileName(name2)) return;
-        final File target = new File(dir(app), name2);
-        String contentName = CoverKey.contentFileName(name, sourceKey);
-        final File contentTarget = contentName != null && CoverKey.isValidFileName(contentName)
-                ? new File(dir(app), contentName) : null;
-        if (isReadableImage(target)) {
-            //noinspection ResultOfMethodCallIgnored
-            target.setLastModified(System.currentTimeMillis());
-            if (contentTarget != null && !contentTarget.exists()) {
+        final String contentName = CoverKey.contentFileName(name, sourceKey);
+        POOL.execute(() -> {
+            File cacheDir = dir(app);
+            File target = new File(cacheDir, name2);
+            File contentTarget = contentName != null && CoverKey.isValidFileName(contentName)
+                    ? new File(cacheDir, contentName) : null;
+            if (isReadableImage(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                target.setLastModified(System.currentTimeMillis());
+                if (contentTarget != null && !contentTarget.exists()) {
+                    try {
+                        synchronized (FILE_LOCK) {
+                            if (!contentTarget.exists() && target.isFile()) {
+                                copyWithMarker(contentTarget, target);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (onReady != null) MAIN.post(onReady);
+                return;
+            }
+            if (contentTarget != null && isReadableImage(contentTarget)) {
                 try {
                     synchronized (FILE_LOCK) {
-                        copyWithMarker(contentTarget, target);
+                        if (!target.exists() && contentTarget.isFile()) {
+                            copyWithMarker(target, contentTarget);
+                        }
                     }
+                    Log.i(TAG, "restored " + target.getName() + " from content key");
+                    if (onReady != null) MAIN.post(onReady);
+                    return;
                 } catch (Exception ignored) {
                 }
             }
-            if (onReady != null) MAIN.post(onReady);
-            return;
-        }
-        if (contentTarget != null && isReadableImage(contentTarget)) {
-            try {
-                synchronized (FILE_LOCK) {
-                    copyWithMarker(target, contentTarget);
-                }
-                Log.i(TAG, "restored " + target.getName() + " from content key");
-                if (onReady != null) MAIN.post(onReady);
-                return;
-            } catch (Exception ignored) {
-            }
-        }
-        Long blockedUntil = RETRY_BACKOFF.get(name2);
-        if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) return;
-        if (!IN_FLIGHT.add(name2)) return;
-        POOL.execute(() -> {
+            Long blockedUntil = RETRY_BACKOFF.get(name2);
+            if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) return;
+            if (!IN_FLIGHT.add(name2)) return;
             boolean cached = false;
             try {
                 download(app, pic, target);
@@ -318,7 +330,9 @@ public final class CoverStore {
                 if (contentTarget != null && !contentTarget.exists() && target.exists()) {
                     try {
                         synchronized (FILE_LOCK) {
-                            copyWithMarker(contentTarget, target);
+                            if (!contentTarget.exists() && target.isFile()) {
+                                copyWithMarker(contentTarget, target);
+                            }
                         }
                     } catch (Exception ignored) {
                     }
@@ -444,6 +458,7 @@ public final class CoverStore {
 
     /** 清空封面缓存。 */
     public static void clear(android.content.Context context) {
+        CoverBinder.clearMemoryCache();
         File dir = dir(context);
         File[] files = dir.listFiles();
         int removed = 0;
