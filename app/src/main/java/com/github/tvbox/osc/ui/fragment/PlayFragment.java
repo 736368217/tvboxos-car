@@ -142,6 +142,11 @@ public class PlayFragment extends BaseLazyFragment {
     private TextView mPlayLoadTip;
     private ImageView mPlayLoadErr;
     private ProgressBar mPlayLoading;
+    private View mPlayErrorActions;
+    private TextView mBtnErrRetry;
+    private TextView mBtnErrNextLine;
+    private TextView mBtnErrChangeSource;
+    private long pendingSnapshotResumePosition = 0L;
     private VodController mController;
     private SourceViewModel sourceViewModel;
     private Observer<JSONObject> playResultObserver;
@@ -194,7 +199,7 @@ public class PlayFragment extends BaseLazyFragment {
         long skip = st * 1000L;
         Object theCache=CacheManager.getCache(MD5.string2MD5(url));
         if (theCache == null) {
-            return skip;
+            return Math.max(skip, pendingSnapshotResumePosition);
         }
         long rec = 0;
         if (theCache instanceof Long) {
@@ -208,7 +213,7 @@ public class PlayFragment extends BaseLazyFragment {
         } else {
             LOG.i("echo-Value cannot be converted to long.");
         }
-        return Math.max(rec, skip);
+        return Math.max(Math.max(rec, skip), pendingSnapshotResumePosition);
     }
 
     private void initView() {
@@ -236,6 +241,38 @@ public class PlayFragment extends BaseLazyFragment {
         mPlayLoadTip = findViewById(R.id.play_load_tip);
         mPlayLoading = findViewById(R.id.play_loading);
         mPlayLoadErr = findViewById(R.id.play_load_error);
+        mPlayErrorActions = findViewById(R.id.play_error_actions);
+        mBtnErrRetry = findViewById(R.id.play_err_retry);
+        mBtnErrNextLine = findViewById(R.id.play_err_next_line);
+        mBtnErrChangeSource = findViewById(R.id.play_err_change_source);
+        if (mBtnErrRetry != null) {
+            mBtnErrRetry.setOnClickListener(v -> {
+                hideTip();
+                autoRetryCount = 0;
+                hasAutoSwitchedPlayer = false;
+                triedLineFlags.clear();
+                play(false);
+            });
+        }
+        if (mBtnErrNextLine != null) {
+            mBtnErrNextLine.setOnClickListener(v -> {
+                hideTip();
+                if (!switchToNextLineManual()) {
+                    Toast.makeText(mContext, "没有更多可用线路", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        if (mBtnErrChangeSource != null) {
+            mBtnErrChangeSource.setOnClickListener(v -> {
+                Activity activity = getActivity();
+                if (activity instanceof DetailActivity) {
+                    hideTip();
+                    ((DetailActivity) activity).startDetailFallbackFromMenu();
+                } else {
+                    Toast.makeText(mContext, "暂无可切换的片源", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         mController = new VodController(requireContext());
         View.OnTouchListener passThroughTouch = new View.OnTouchListener() {
             @Override
@@ -286,6 +323,15 @@ public class PlayFragment extends BaseLazyFragment {
                             LOG.i("volume_boost_switch fallback_without_pcm_gain");
                         }
                     }
+                }
+                if (playState == VideoView.STATE_PREPARED && pendingSnapshotResumePosition > 1000L && mVideoView != null) {
+                    long target = pendingSnapshotResumePosition;
+                    pendingSnapshotResumePosition = 0L;
+                    long current = mVideoView.getCurrentPosition();
+                    if (Math.abs(current - target) > 2000L) {
+                        mVideoView.seekTo(target);
+                    }
+                    com.github.tvbox.osc.diag.DiagLog.event("playback_resume_snapshot_applied position=" + target);
                 }
                 if (webPlayUrl != null && isStartedPlayState(playState)) {
                     markPlaybackStarted();
@@ -339,6 +385,18 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             @Override
+            public void showLineDialog() {
+                PlayFragment.this.showLineDialog();
+            }
+
+            @Override
+            public void switchNextLine() {
+                if (!PlayFragment.this.switchToNextLineManual()) {
+                    Toast.makeText(mContext, "当前片源仅有一条线路", Toast.LENGTH_SHORT).show();
+                }
+            }
+
+            @Override
             public void changeParse(ParseBean pb) {
                 autoRetryCount = 0;
                 hasAutoSwitchedPlayer = false;
@@ -358,6 +416,7 @@ public class PlayFragment extends BaseLazyFragment {
                 hasAutoSwitchedPlayer = false;
                 triedLineFlags.clear();
                 if(replay){
+                    pendingSnapshotResumePosition = 0L;
                     play(true);
                 }else {
                     if(webPlayUrl!=null && !webPlayUrl.isEmpty()) {
@@ -860,6 +919,13 @@ public class PlayFragment extends BaseLazyFragment {
                 mPlayLoadTip.setVisibility(View.VISIBLE);
                 mPlayLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
                 mPlayLoadErr.setVisibility(err ? View.VISIBLE : View.GONE);
+                if (mPlayErrorActions != null) {
+                    boolean showActions = err && !previewMode;
+                    mPlayErrorActions.setVisibility(showActions ? View.VISIBLE : View.GONE);
+                    if (showActions && mBtnErrNextLine != null) {
+                        mBtnErrNextLine.setVisibility(getLineFlagsInDisplayOrder().size() > 1 ? View.VISIBLE : View.GONE);
+                    }
+                }
             }
         });
     }
@@ -868,6 +934,9 @@ public class PlayFragment extends BaseLazyFragment {
         mPlayLoadTip.setVisibility(View.GONE);
         mPlayLoading.setVisibility(View.GONE);
         mPlayLoadErr.setVisibility(View.GONE);
+        if (mPlayErrorActions != null) {
+            mPlayErrorActions.setVisibility(View.GONE);
+        }
     }
 
     void hideTipOnUiThread() {
@@ -1061,6 +1130,11 @@ public class PlayFragment extends BaseLazyFragment {
             }
             exoPlayer.loadDefaultTrack(progressKey);
         }
+        if (mController != null) {
+            int audioCount = trackInfo == null ? 0 : trackInfo.getAudio().size();
+            int videoCount = trackInfo == null ? 0 : trackInfo.getVideo().size();
+            mController.setTrackCounts(audioCount, videoCount);
+        }
         if (!TextUtils.isEmpty(playLyric)) {
             mController.mLyricView.setSubtitlePath(playLyric);
             mController.mLyricView.setVisibility(View.VISIBLE);
@@ -1071,10 +1145,12 @@ public class PlayFragment extends BaseLazyFragment {
         if (subtitlePathCache != null && !subtitlePathCache.isEmpty()) {
             hideExoInternalSubtitle();
             mController.mSubtitleView.setSubtitlePath(subtitlePathCache);
+            mController.mSubtitleView.setVisibility(View.VISIBLE);
         } else {
             if (playSubtitle != null && playSubtitle .length() > 0) {
                 hideExoInternalSubtitle();
                 mController.mSubtitleView.setSubtitlePath(playSubtitle);
+                mController.mSubtitleView.setVisibility(View.VISIBLE);
             } else {
                 if (mController.mSubtitleView.hasInternal) {
                     if (mediaPlayer instanceof ExoPlayer) {
@@ -1306,11 +1382,10 @@ public class PlayFragment extends BaseLazyFragment {
                 : mVideoView != null && mVideoView.isFullScreen();
         com.github.tvbox.osc.cache.PlaybackSession.begin(getContext(), mVodInfo, sourceKey,
                 resumePosition, 0L, full);
+        pendingSnapshotResumePosition = 0L;
         if (resumePosition > 1000L) {
             com.github.tvbox.osc.cache.PlaybackSnapshot.clear(getContext());
-            mHandler.postDelayed(() -> {
-                if (mVideoView != null) mVideoView.seekTo(resumePosition);
-            }, 1800L);
+            pendingSnapshotResumePosition = resumePosition;
         }
         play(false);
     }
@@ -1611,6 +1686,7 @@ public class PlayFragment extends BaseLazyFragment {
         }else {
             mVodInfo.playIndex++;
         }
+        pendingSnapshotResumePosition = 0L;
         reusePlayerOnSwitch = true;
         play(false);
     }
@@ -1628,6 +1704,7 @@ public class PlayFragment extends BaseLazyFragment {
             return;
         }
         mVodInfo.playIndex--;
+        pendingSnapshotResumePosition = 0L;
         reusePlayerOnSwitch = true;
         play(false);
     }
@@ -1652,11 +1729,87 @@ public class PlayFragment extends BaseLazyFragment {
                         || actualPosition >= episodes.size() || actualPosition == mVodInfo.playIndex) return;
                 triedLineFlags.clear();
                 mVodInfo.playIndex = actualPosition;
+                pendingSnapshotResumePosition = 0L;
                 reusePlayerOnSwitch = true;
                 play(false);
             }
         });
         dialog.show();
+    }
+
+    private void showLineDialog() {
+        if (!isAdded() || mVodInfo == null || mVodInfo.seriesMap == null) return;
+        List<String> lineFlags = getLineFlagsInDisplayOrder();
+        if (lineFlags.isEmpty()) {
+            Toast.makeText(mContext, "暂无可切换线路", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int currentIndex = Math.max(0, findLineFlagIndex(lineFlags, mVodInfo.playFlag));
+        SelectDialog<String> dialog = new SelectDialog<>(requireActivity());
+        dialog.setTip("切换线路");
+        dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
+            @Override
+            public void click(String value, int pos) {
+                dialog.dismiss();
+                if (!TextUtils.isEmpty(value) && !TextUtils.equals(value, mVodInfo.playFlag)) {
+                    switchToLine(value);
+                }
+            }
+
+            @Override
+            public String getDisplay(String value) {
+                List<VodInfo.VodSeries> list = mVodInfo.seriesMap.get(value);
+                int count = list == null ? 0 : list.size();
+                return count > 0 ? value + "（" + count + "集）" : value;
+            }
+        }, SelectDialogAdapter.stringDiff, lineFlags, currentIndex);
+        dialog.show();
+    }
+
+    private boolean switchToNextLineManual() {
+        if (mVodInfo == null || mVodInfo.seriesMap == null || mVodInfo.seriesMap.isEmpty()) {
+            return false;
+        }
+        List<String> lineFlags = getLineFlagsInDisplayOrder();
+        if (lineFlags.size() <= 1) {
+            return false;
+        }
+        int currentLineIndex = findLineFlagIndex(lineFlags, mVodInfo.playFlag);
+        for (int step = 1; step < lineFlags.size(); step++) {
+            String candidate = lineFlags.get((Math.max(0, currentLineIndex) + step) % lineFlags.size());
+            List<VodInfo.VodSeries> seriesList = mVodInfo.seriesMap.get(candidate);
+            if (!TextUtils.equals(candidate, mVodInfo.playFlag) && seriesList != null && !seriesList.isEmpty()) {
+                switchToLine(candidate);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void switchToLine(String targetFlag) {
+        if (mVodInfo == null || mVodInfo.seriesMap == null || TextUtils.isEmpty(targetFlag)) return;
+        List<VodInfo.VodSeries> targetList = mVodInfo.seriesMap.get(targetFlag);
+        if (targetList == null || targetList.isEmpty()) return;
+        String currentFlag = mVodInfo.playFlag;
+        int currentIndex = Math.max(mVodInfo.playIndex, 0);
+        VodInfo.VodSeries currentSeries = getCurrentSeries(currentFlag, currentIndex);
+        int nextIndex = findSameEpisodeIndex(currentSeries, targetList, currentIndex);
+        final String preProgressKey = progressKey;
+        final long savedProgress = TextUtils.isEmpty(preProgressKey) ? 0 : getSavedProgress(preProgressKey);
+        final long preProgress = Math.max(savedProgress, mVideoView == null ? 0 : mVideoView.getCurrentPosition());
+        mVodInfo.playFlag = targetFlag;
+        mVodInfo.playIndex = nextIndex;
+        autoRetryCount = 0;
+        allowSwitchPlayer = true;
+        hasAutoSwitchedPlayer = false;
+        triedLineFlags.clear();
+        inheritProgressKey = preProgressKey;
+        inheritProgress = preProgress;
+        reusePlayerOnSwitch = true;
+        if (isAdded()) {
+            Toast.makeText(mContext, "线路切换至 " + targetFlag, Toast.LENGTH_SHORT).show();
+        }
+        play(false);
     }
 
     private int autoRetryCount = 0;
@@ -1725,7 +1878,8 @@ public class PlayFragment extends BaseLazyFragment {
             return true;
         }
         if (webPlayUrl != null) {
-            if (allowSwitchPlayer && !hasAutoSwitchedPlayer) {
+            if (allowSwitchPlayer && !hasAutoSwitchedPlayer
+                    && PlayerHelper.getExistPlayerTypes().size() > 1) {
                 LOG.i("echo-autoRetry switch player and replay current url");
                 int playerType = mVodPlayerCfg.optInt("pl", -1);
                 boolean switchSkipped = mController.switchPlayer();
@@ -1740,7 +1894,7 @@ public class PlayFragment extends BaseLazyFragment {
                     return true;
                 }
             }
-            LOG.i("echo-autoRetry current url failed after player switch, try next line");
+            LOG.i("echo-autoRetry current url failed, try next line");
             return tryNextLineIfEnabled();
         }
         return tryNextLineIfEnabled();
@@ -1977,14 +2131,15 @@ public class PlayFragment extends BaseLazyFragment {
         VodInfo.VodSeries vs = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex);
         EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, mVodInfo));
         if (reusePlayer) {
-            mPlayLoadTip.setVisibility(View.GONE);
-            mPlayLoadErr.setVisibility(View.GONE);
-            mPlayLoading.setVisibility(View.VISIBLE);
+            String episodeLabel = TextUtils.isEmpty(vs.name) ? "" : vs.name;
+            setTip(TextUtils.isEmpty(episodeLabel) ? "正在加载..." : "正在加载：" + episodeLabel, true, false);
         } else {
             setTip("正在获取播放信息", true, false);
         }
         String playTitleInfo = mVodInfo.name + " " + vs.name;
         mController.setTitle(playTitleInfo);
+        mController.setLineInfo(mVodInfo.playFlag, getLineFlagsInDisplayOrder().size());
+        mController.setTrackCounts(0, 0);
 
         stopParse();
         playbackStarted = false;
@@ -2258,6 +2413,13 @@ public class PlayFragment extends BaseLazyFragment {
         if (mController != null) {
             mController.setPreviewMode(previewMode);
             mController.mLyricView.setTextSize(previewMode ? 16 : 24);
+        }
+        if (mPlayErrorActions != null) {
+            boolean showActions = !previewMode && mPlayLoadErr != null && mPlayLoadErr.getVisibility() == View.VISIBLE;
+            mPlayErrorActions.setVisibility(showActions ? View.VISIBLE : View.GONE);
+            if (showActions && mBtnErrNextLine != null) {
+                mBtnErrNextLine.setVisibility(getLineFlagsInDisplayOrder().size() > 1 ? View.VISIBLE : View.GONE);
+            }
         }
     }
 

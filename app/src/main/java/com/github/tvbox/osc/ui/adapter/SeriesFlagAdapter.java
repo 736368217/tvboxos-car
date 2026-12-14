@@ -1,6 +1,8 @@
 package com.github.tvbox.osc.ui.adapter;
 
 import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.view.View;
 import android.widget.TextView;
 
@@ -25,10 +27,15 @@ public class SeriesFlagAdapter extends BaseQuickAdapter<VodInfo.VodSeriesFlag, B
     protected void convert(BaseViewHolder helper, VodInfo.VodSeriesFlag item) {
         TextView tvSeries = helper.getView(R.id.tvSeriesFlag);
         View select = helper.getView(R.id.tvSeriesFlagSelect);
+        helper.itemView.setSelected(item.selected);
         if (item.selected) {
             select.setVisibility(View.VISIBLE);
+            tvSeries.setTextColor(mContext.getResources().getColor(R.color.color_02F8E1));
+            tvSeries.setTypeface(null, Typeface.BOLD);
         } else {
             select.setVisibility(View.GONE);
+            tvSeries.setTextColor(Color.WHITE);
+            tvSeries.setTypeface(null, Typeface.NORMAL);
         }
         helper.setText(R.id.tvSeriesFlag, item.name);
         View mSeriesGroupTv = ((Activity) helper.itemView.getContext()).findViewById(R.id.mSeriesGroupTv);

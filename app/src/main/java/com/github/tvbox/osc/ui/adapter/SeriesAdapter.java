@@ -2,6 +2,7 @@ package com.github.tvbox.osc.ui.adapter;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.view.View;
 import android.widget.TextView;
 
@@ -28,10 +29,13 @@ public class SeriesAdapter extends BaseQuickAdapter<VodInfo.VodSeries, BaseViewH
     @Override
     protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
         TextView tvSeries = helper.getView(R.id.tvSeries);
+        helper.itemView.setSelected(item.selected);
         if (item.selected) {
             tvSeries.setTextColor(mContext.getResources().getColor(R.color.color_02F8E1));
+            tvSeries.setTypeface(null, Typeface.BOLD);
         } else {
             tvSeries.setTextColor(Color.WHITE);
+            tvSeries.setTypeface(null, Typeface.NORMAL);
         }
         helper.setText(R.id.tvSeries, item.name);
 

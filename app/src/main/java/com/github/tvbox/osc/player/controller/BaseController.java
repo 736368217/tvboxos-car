@@ -360,8 +360,15 @@ public abstract class BaseController extends BaseVideoController implements Gest
      */
     @Override
     public boolean onDoubleTap(MotionEvent e) {
-        if (mIsDoubleTapTogglePlayEnabled && !isLocked() && isInPlaybackState()) togglePlay();
+        if (mIsDoubleTapTogglePlayEnabled && !isLocked() && isInPlaybackState()) {
+            boolean wasPaused = mControlWrapper != null && !mControlWrapper.isPlaying();
+            togglePlay();
+            if (wasPaused) onDoubleTapResumed();
+        }
         return true;
+    }
+
+    protected void onDoubleTapResumed() {
     }
 
     /**
@@ -612,5 +619,13 @@ public abstract class BaseController extends BaseVideoController implements Gest
 
     public boolean onKeyEvent(KeyEvent event) {
         return false;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (mHandler != null) {
+            mHandler.removeCallbacksAndMessages(null);
+        }
     }
 }

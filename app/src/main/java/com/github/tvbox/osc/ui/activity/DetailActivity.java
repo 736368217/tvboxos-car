@@ -242,8 +242,12 @@ public class DetailActivity extends BaseActivity {
         qualityAdapter = new BaseQuickAdapter<String, BaseViewHolder>(R.layout.item_series_flag, qualityOptions) {
             @Override
             protected void convert(BaseViewHolder helper, String item) {
-                helper.setText(R.id.tvSeriesFlag, item);
-                helper.getView(R.id.tvSeriesFlagSelect).setVisibility(helper.getLayoutPosition() == qualityPosition ? View.VISIBLE : View.GONE);
+                boolean selected = helper.getLayoutPosition() == qualityPosition;
+                helper.itemView.setSelected(selected);
+                TextView tvFlag = helper.getView(R.id.tvSeriesFlag);
+                tvFlag.setText(item);
+                tvFlag.setTextColor(selected ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+                helper.getView(R.id.tvSeriesFlagSelect).setVisibility(selected ? View.VISIBLE : View.GONE);
                 helper.itemView.setNextFocusUpId(tvSeriesGroup.getVisibility() == View.VISIBLE ? R.id.mSeriesSortTv : R.id.mGridViewFlag);
                 helper.itemView.setNextFocusDownId(R.id.mGridView);
             }
@@ -287,9 +291,12 @@ public class DetailActivity extends BaseActivity {
         seriesGroupAdapter = new BaseQuickAdapter<String, BaseViewHolder>(R.layout.item_series_flag, seriesGroupOptions) {
             @Override
             protected void convert(BaseViewHolder helper, String item) {
+                boolean selected = helper.getLayoutPosition() == selectedSeriesGroupPosition;
+                helper.itemView.setSelected(selected);
                 TextView tvSeries = helper.getView(R.id.tvSeriesFlag);
                 tvSeries.setText(item);
-                helper.getView(R.id.tvSeriesFlagSelect).setVisibility(helper.getLayoutPosition() == selectedSeriesGroupPosition ? View.VISIBLE : View.GONE);
+                tvSeries.setTextColor(selected ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+                helper.getView(R.id.tvSeriesFlagSelect).setVisibility(selected ? View.VISIBLE : View.GONE);
                 helper.itemView.setNextFocusUpId(R.id.mGridViewFlag);
                 if (helper.getLayoutPosition() == getData().size() - 1) {
                     helper.itemView.setId(View.generateViewId());
@@ -366,28 +373,23 @@ public class DetailActivity extends BaseActivity {
         tvCollect.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (vodInfo == null) return;
                 String text = tvCollect.getText().toString();
                 if ("加入收藏".equals(text)) {
                     RoomDataManger.insertVodCollect(sourceKey, vodInfo);
                     Toast.makeText(DetailActivity.this, "已加入收藏夹", Toast.LENGTH_SHORT).show();
-                    tvCollect.setText("取消收藏");
+                    updateCollectButton(true);
                 } else {
                     RoomDataManger.deleteVodCollect(sourceKey, vodInfo);
                     Toast.makeText(DetailActivity.this, "已移除收藏夹", Toast.LENGTH_SHORT).show();
-                    tvCollect.setText("加入收藏");
+                    updateCollectButton(false);
                 }
             }
         });
-        tvPlayUrl.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                //获取剪切板管理器
-                ClipboardManager cm = (ClipboardManager)getSystemService(mContext.CLIPBOARD_SERVICE);
-                //设置内容到剪切板
-                String copyText = playUrlFull.isEmpty() ? tvPlayUrl.getText().toString() : playUrlFull;
-                cm.setPrimaryClip(ClipData.newPlainText(null, copyText));
-                Toast.makeText(DetailActivity.this, "已复制", Toast.LENGTH_SHORT).show();
-            }
+        tvPlayUrl.setOnClickListener(v -> copyPlayUrlToClipboard());
+        tvSite.setOnLongClickListener(v -> {
+            copyPlayUrlToClipboard();
+            return true;
         });
 
 
@@ -415,9 +417,10 @@ public class DetailActivity extends BaseActivity {
                 }
             }
         });
-        tvDesc.setOnClickListener(new View.OnClickListener() {
+        View.OnClickListener openDescListener = new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (mVideo == null) return;
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -428,7 +431,9 @@ public class DetailActivity extends BaseActivity {
                     }
                 });
             }
-        });
+        };
+        tvDesc.setOnClickListener(openDescListener);
+        tvDes.setOnClickListener(openDescListener);
 
         mGridView.setOnItemListener(new TvRecyclerView.OnItemListener() {
             @Override
@@ -465,13 +470,21 @@ public class DetailActivity extends BaseActivity {
                         if (flag.name.equals(oldFlag)) {
                             flag.selected = false;
                             View oldItemView = mGridViewFlag.getLayoutManager().findViewByPosition(i);
-                            if (oldItemView != null) oldItemView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.GONE);
+                            if (oldItemView != null) {
+                                oldItemView.setSelected(false);
+                                oldItemView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.GONE);
+                                TextView oldTv = oldItemView.findViewById(R.id.tvSeriesFlag);
+                                if (oldTv != null) oldTv.setTextColor(Color.WHITE);
+                            }
                             break;
                         }
                     }
                     VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(position);
                     flag.selected = true;
+                    itemView.setSelected(true);
                     itemView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.VISIBLE);
+                    TextView newTv = itemView.findViewById(R.id.tvSeriesFlag);
+                    if (newTv != null) newTv.setTextColor(getResources().getColor(R.color.color_02F8E1));
                     // clean pre flag select status
                     if (oldSeriesList != null && oldIndex >= 0 && oldSeriesList.size() > oldIndex) {
                         oldSeriesList.get(oldIndex).selected = false;
@@ -622,9 +635,17 @@ public class DetailActivity extends BaseActivity {
     private void selectSeriesGroup(View selectedView, int position) {
         if (selectedSeriesGroupPosition == position) return;
         View previousView = mSeriesGroupView.getLayoutManager().findViewByPosition(selectedSeriesGroupPosition);
-        if (previousView != null) previousView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.GONE);
+        if (previousView != null) {
+            previousView.setSelected(false);
+            previousView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.GONE);
+            TextView prevTv = previousView.findViewById(R.id.tvSeriesFlag);
+            if (prevTv != null) prevTv.setTextColor(Color.WHITE);
+        }
         selectedSeriesGroupPosition = position;
+        selectedView.setSelected(true);
         selectedView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.VISIBLE);
+        TextView selTv = selectedView.findViewById(R.id.tvSeriesFlag);
+        if (selTv != null) selTv.setTextColor(getResources().getColor(R.color.color_02F8E1));
     }
 
     void customSeriesScrollPos(int targetPos)
@@ -798,6 +819,35 @@ public class DetailActivity extends BaseActivity {
         mSeriesGroupView.setNextFocusDownId(down);
     }
 
+    private void setBadgeShow(TextView view, String info) {
+        if (info == null || info.trim().isEmpty()) {
+            view.setVisibility(View.GONE);
+            return;
+        }
+        view.setVisibility(View.VISIBLE);
+        view.setText(info.trim());
+    }
+
+    private void updateCollectButton(boolean collected) {
+        if (tvCollect == null) return;
+        tvCollect.setText(collected ? "已收藏" : "加入收藏");
+        tvCollect.setSelected(collected);
+        tvCollect.setTextColor(collected ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+    }
+
+    private void copyPlayUrlToClipboard() {
+        String copyText = playUrlFull == null ? "" : playUrlFull.trim();
+        if (copyText.isEmpty()) {
+            Toast.makeText(DetailActivity.this, "暂无可复制的播放地址", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(null, copyText));
+            Toast.makeText(DetailActivity.this, "已复制播放地址", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void setTextShow(TextView view, String tag, String info) {
         if (info == null || info.trim().isEmpty()) {
             view.setVisibility(View.GONE);
@@ -900,18 +950,19 @@ public class DetailActivity extends BaseActivity {
                     if (displaySource == null) {
                         displaySource = ApiConfig.get().getSource(sourceKey);
                     }
-                    setTextShow(tvSite, "来源：", displaySource == null ? "" : displaySource.getName());
-                    setTextShow(tvYear, "年份：", mVideo.year == 0 ? "" : String.valueOf(mVideo.year));
-                    setTextShow(tvArea, "地区：", mVideo.area);
-                    setTextShow(tvLang, "语言：", mVideo.lang);
+                    setBadgeShow(tvSite, displaySource == null ? "" : displaySource.getName());
+                    setBadgeShow(tvYear, mVideo.year == 0 ? "" : String.valueOf(mVideo.year));
+                    setBadgeShow(tvArea, mVideo.area);
+                    setBadgeShow(tvLang, mVideo.lang);
                     if (!firstsourceKey.equals(sourceKey)) {
-                    	setTextShow(tvType, "类型：", "[" + ApiConfig.get().getSource(sourceKey).getName() + "] 解析");
+                        SourceBean resolved = ApiConfig.get().getSource(sourceKey);
+                        setBadgeShow(tvType, resolved == null ? "解析" : resolved.getName() + " 解析");
                     } else {
-                    	setTextShow(tvType, "类型：", mVideo.type);
+                        setBadgeShow(tvType, mVideo.type);
                     }
                     setTextShow(tvActor, "演员：", removeHtmlTag(mVideo.actor));
                     setTextShow(tvDirector, "导演：", removeHtmlTag(mVideo.director));
-                    setTextShow(tvDes, "内容简介：", removeHtmlTag(mVideo.des));
+                    setTextShow(tvDes, "简介：", removeHtmlTag(mVideo.des));
                     if (!TextUtils.isEmpty(mVideo.pic)) {
                         String coverUrl = DefaultConfig.checkReplaceProxy(mVideo.pic);
                         // r68：详情页与历史/收藏共用 CoverBinder —— 本地封面直接 decodeFile，
@@ -1009,7 +1060,7 @@ public class DetailActivity extends BaseActivity {
         if (content == null) {
             content = "";
         }
-        return label + "<font color=\"#FFFFFF\">" + content + "</font>";
+        return "<font color=\"#99FFFFFF\">" + label + "</font><font color=\"#FFFFFF\">" + content + "</font>";
     }
 
     private String  vod_picture="";
@@ -1053,11 +1104,7 @@ public class DetailActivity extends BaseActivity {
         }
         sourceViewModel.getDetail(sourceKey, vodId, fallback && detailFallbackActive);
         boolean isVodCollect = RoomDataManger.isVodCollect(sourceKey, vodId);
-        if (isVodCollect) {
-            tvCollect.setText("取消收藏");
-        } else {
-            tvCollect.setText("加入收藏");
-        }
+        updateCollectButton(isVodCollect);
     }
 
     private void handleEmptyDetail(AbsXml data) {
@@ -1086,7 +1133,7 @@ public class DetailActivity extends BaseActivity {
         return startDetailFallback(false);
     }
 
-    private void startDetailFallbackFromMenu() {
+    public void startDetailFallbackFromMenu() {
         if (!startDetailFallback(true)) {
             Toast.makeText(this, "暂无可切换的片源", Toast.LENGTH_SHORT).show();
         }
@@ -2077,7 +2124,7 @@ public class DetailActivity extends BaseActivity {
         }
         fullWindows = full;
         if (playFragment != null) {
-            playFragment.setAutoSwitchLineEnabled(!fullWindows);
+            playFragment.setAutoSwitchLineEnabled(Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true));
             playFragment.setPreviewMode(!fullWindows);
             playFragment.setOnPreviewTapListener(this::enterFullPreview);
         }
@@ -2088,6 +2135,11 @@ public class DetailActivity extends BaseActivity {
             // in-player buttons receive touches in full-screen playback.
             llPlayerFragmentContainer.bringToFront();
             if (Build.VERSION.SDK_INT >= 21) llPlayerFragmentContainer.setTranslationZ(1000f);
+        } else {
+            if (Build.VERSION.SDK_INT >= 21) llPlayerFragmentContainer.setTranslationZ(0f);
+            if (showPreview && llPlayerFragmentContainerBlock != null) {
+                llPlayerFragmentContainerBlock.bringToFront();
+            }
         }
         setPreviewRoundClip(!fullWindows);
         llPlayerFragmentContainerBlock.setVisibility(!fullWindows && showPreview ? View.VISIBLE : View.GONE);
@@ -2145,14 +2197,8 @@ public class DetailActivity extends BaseActivity {
 
     private void setTvPlayUrl(String url) {
         playUrlFull = url == null ? "" : url;
-        String display = playUrlFull;
-        try {
-            android.net.Uri uri = android.net.Uri.parse(playUrlFull);
-            if (uri.getHost() != null) {
-                display = uri.getHost();
-            }
-        } catch (Throwable ignored) {
+        if (tvPlayUrl != null) {
+            tvPlayUrl.setVisibility(View.GONE);
         }
-        setTextShow(tvPlayUrl, "播放地址：", display);
     }
 }

@@ -15,16 +15,21 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Message;
+import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.webkit.WebView;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import me.jessyan.autosize.utils.AutoSizeUtils;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.DiffUtil;
@@ -127,21 +132,23 @@ public class VodController extends BaseController {
                             hideAllOverlaysForPreview();
                             break;
                         }
-                        updateAudioButtons();
+                        updatePlayToggleButton();
+                        updateCarEnhanceButtons();
                         hidePauseRoot();
                         mPlayTitle.setVisibility(GONE);
                         mBottomRoot.setVisibility(VISIBLE);
                         mTopRoot1.setVisibility(VISIBLE);
                         mTopRoot2.setVisibility(VISIBLE);
                         mPlayLoadNetSpeedRightTop.setVisibility(VISIBLE);
-                        if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(VISIBLE);
+                        if (mStatsChip != null) mStatsChip.setVisibility(VISIBLE);
+                        applyStatsExpandedVisibility();
                         if(Hawk.get(HawkConfig.SCREEN_DISPLAY,GONE)==GONE){
                             mPlayPauseTime.setVisibility(VISIBLE);
                         }else {
                             net_play_speed.setVisibility(GONE);
                         }
                         boolean isPortrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
-                        backBtn.setVisibility(ScreenUtils.isTv(context) || isPortrait ? INVISIBLE : VISIBLE);
+                        backBtn.setVisibility(isPortrait ? GONE : VISIBLE);
                         showLockView();
                         break;
                     }
@@ -150,9 +157,13 @@ public class VodController extends BaseController {
                             hideAllOverlaysForPreview();
                             break;
                         }
+                        mMoreExpanded = false;
+                        updateMorePanelVisibility();
                         mBottomRoot.setVisibility(GONE);
                         mTopRoot1.setVisibility(GONE);
                         mPlayLoadNetSpeedRightTop.setVisibility(GONE);
+                        if (mStatsChip != null) mStatsChip.setVisibility(GONE);
+                        if (mStatsDetailRow != null) mStatsDetailRow.setVisibility(GONE);
                         if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
                         if (videoPlayState == VideoView.STATE_PAUSED) {
                             showPauseRoot();
@@ -252,6 +263,27 @@ public class VodController extends BaseController {
     private int mLastCpu = -1, mLastMem = -1, mLastAppCpu = -1;
     TextView mNextBtn;
     TextView mPreBtn;
+    TextView mPlayToggleBtn;
+    TextView mEpisodeBtn;
+    TextView mLineBtn;
+    TextView mMoreBtn;
+    HorizontalScrollView mPrimaryScroll;
+    HorizontalScrollView mMorePanel;
+    TextView mLineBadge;
+    TextView mStatsChip;
+    LinearLayout mStatsDetailRow;
+    LinearLayout mBufferingHud;
+    TextView mStallSwitchLineBtn;
+    View mPausePlayPill;
+    private boolean mMoreExpanded = false;
+    private boolean mStatsExpanded = false;
+    private int mLineCount = 1;
+    private String mCurrentLineName = "";
+    private int mAudioTrackCount = 0;
+    private int mVideoTrackCount = 0;
+    private boolean mIsBufferingState = false;
+    private long mBufferingStartMs = 0L;
+    private int mSeekStartPosition = 0;
     TextView mPlayerScaleBtn;
     TextView mPlayerSpeedBtn;
     TextView mPlayerIJKBtn;
@@ -319,27 +351,43 @@ public class VodController extends BaseController {
             Date date = new Date();
             @SuppressLint("SimpleDateFormat") SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm");
             mPlayPauseTime.setText(timeFormat.format(date));
-            long mSpeed = mControlWrapper.getTcpSpeed();
+            long mSpeed = mControlWrapper == null ? 0L : mControlWrapper.getTcpSpeed();
             // 右上角显示真实字节速率（KB/s、MB/s），不再换算成 bps。
             String speedText = PlayerHelper.getDisplaySpeedBytes(mSpeed, true);
             mPlayLoadNetSpeedRightTop.setText(speedText);
-            mPlayLoadNetSpeed.setText(speedText);
             net_play_speed.setText(speedText);
+            if (mIsBufferingState && !previewMode) {
+                if (mBufferingHud != null) mBufferingHud.setVisibility(VISIBLE);
+                if (mPlayLoadNetSpeed != null) {
+                    mPlayLoadNetSpeed.setText("缓冲中 · " + speedText);
+                    mPlayLoadNetSpeed.setVisibility(VISIBLE);
+                }
+                if (mStallSwitchLineBtn != null) {
+                    long stalledMs = mBufferingStartMs > 0L ? (SystemClock.elapsedRealtime() - mBufferingStartMs) : 0L;
+                    boolean showSwitchLine = mLineCount > 1
+                            && (stalledMs >= 4000L || (stalledMs >= 1500L && mSpeed < 50L * 1024L));
+                    mStallSwitchLineBtn.setVisibility(showSwitchLine ? VISIBLE : GONE);
+                }
+            }
             // 小窗预览不刷新诊断文本：宽度不够，会互相压字并盖住字幕。
-            if (!previewMode) mVideoSize.setText(buildVideoSizeText(mControlWrapper.getVideoSize()));
-            int[] usage = SystemUsage.sample(getContext());
-            mLastCpu = usage != null && usage.length > 0 ? usage[0] : -1;
-            mLastMem = usage != null && usage.length > 1 ? usage[1] : -1;
-            mLastAppCpu = SystemUsage.appCpuPercent();
-            if (mSysUsageRightTop != null) {
-                String usageText = previewMode ? null : buildUsageText();
+            if (mControlWrapper != null) {
+                if (!previewMode) mVideoSize.setText(buildVideoSizeText(mControlWrapper.getVideoSize()));
+            }
+            if (mSysUsageRightTop != null && !previewMode && mStatsExpanded && isBottomVisible()) {
+                int[] usage = SystemUsage.sample(getContext());
+                mLastCpu = usage != null && usage.length > 0 ? usage[0] : -1;
+                mLastMem = usage != null && usage.length > 1 ? usage[1] : -1;
+                mLastAppCpu = SystemUsage.appCpuPercent();
+                String usageText = buildUsageText();
                 if (usageText == null) {
                     mSysUsageRightTop.setVisibility(GONE);
                 } else {
                     mSysUsageRightTop.setText(usageText);
                     mSysUsageRightTop.setTextColor(worstOfLast() >= 90 ? 0xFFFF6B6B : 0xFFFFFFFF);
-                    mSysUsageRightTop.setVisibility(mPlayLoadNetSpeedRightTop.getVisibility());
+                    mSysUsageRightTop.setVisibility(VISIBLE);
                 }
+            } else if (mSysUsageRightTop != null && mSysUsageRightTop.getVisibility() != GONE) {
+                mSysUsageRightTop.setVisibility(GONE);
             }
 
             mHandler.postDelayed(this, 1000);
@@ -355,7 +403,7 @@ public class VodController extends BaseController {
             }
             return;
         }
-        mLockView.setVisibility(ScreenUtils.isTv(getContext()) ? INVISIBLE : VISIBLE);
+        mLockView.setVisibility(VISIBLE);
         mHandler.removeCallbacks(lockRunnable);
         if (isLock) {
             mHandler.postDelayed(lockRunnable, 3000);
@@ -399,10 +447,17 @@ public class VodController extends BaseController {
             mHandler.removeCallbacks(portraitEpisodeTitleRunnable);
         }
         if (mBottomRoot != null) mBottomRoot.setVisibility(GONE);
+        if (mMorePanel != null) mMorePanel.setVisibility(GONE);
+        mMoreExpanded = false;
         if (mTopRoot1 != null) mTopRoot1.setVisibility(GONE);
         if (mTopRoot2 != null) mTopRoot2.setVisibility(GONE);
         if (mPlayLoadNetSpeedRightTop != null) mPlayLoadNetSpeedRightTop.setVisibility(GONE);
+        if (mStatsChip != null) mStatsChip.setVisibility(GONE);
+        if (mStatsDetailRow != null) mStatsDetailRow.setVisibility(GONE);
         if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
+        if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
+        if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
+        if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
         if (mPlayPauseTime != null) mPlayPauseTime.setVisibility(GONE);
         if (net_play_speed != null) net_play_speed.setVisibility(GONE);
         if (tv_screen_display != null) tv_screen_display.setVisibility(GONE);
@@ -412,6 +467,89 @@ public class VodController extends BaseController {
         if (backBtn != null) backBtn.setVisibility(INVISIBLE);
         if (mLockView != null) mLockView.setVisibility(INVISIBLE);
         hidePauseRoot();
+    }
+
+    private void applyStatsExpandedVisibility() {
+        boolean show = !previewMode && mStatsExpanded && isBottomVisible();
+        if (mStatsChip != null) {
+            mStatsChip.setSelected(mStatsExpanded);
+            mStatsChip.setTextColor(mStatsExpanded ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+        }
+        if (mStatsDetailRow != null) {
+            mStatsDetailRow.setVisibility(show ? VISIBLE : GONE);
+        }
+        if (mSysUsageRightTop != null) {
+            if (!show) {
+                mSysUsageRightTop.setVisibility(GONE);
+            } else {
+                int[] usage = SystemUsage.sample(getContext());
+                mLastCpu = usage != null && usage.length > 0 ? usage[0] : -1;
+                mLastMem = usage != null && usage.length > 1 ? usage[1] : -1;
+                mLastAppCpu = SystemUsage.appCpuPercent();
+                String usageText = buildUsageText();
+                if (usageText != null) {
+                    mSysUsageRightTop.setText(usageText);
+                    mSysUsageRightTop.setTextColor(worstOfLast() >= 90 ? 0xFFFF6B6B : 0xFFFFFFFF);
+                    mSysUsageRightTop.setVisibility(VISIBLE);
+                } else {
+                    mSysUsageRightTop.setVisibility(GONE);
+                }
+            }
+        }
+    }
+
+    private void updateMorePanelVisibility() {
+        if (mMorePanel != null) {
+            mMorePanel.setVisibility(mMoreExpanded ? VISIBLE : GONE);
+        }
+        if (mMoreBtn != null) {
+            mMoreBtn.setSelected(mMoreExpanded);
+            mMoreBtn.setText(mMoreExpanded ? "收起" : "更多…");
+            mMoreBtn.setTextColor(mMoreExpanded ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+        }
+    }
+
+    private void updatePlayToggleButton() {
+        if (mPlayToggleBtn == null) return;
+        boolean playing = mControlWrapper != null && mControlWrapper.isPlaying();
+        mPlayToggleBtn.setText(playing ? "暂停" : "播放");
+        mPlayToggleBtn.setSelected(!playing);
+        mPlayToggleBtn.setTextColor(!playing ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+    }
+
+    public void setLineInfo(String lineName, int lineCount) {
+        mCurrentLineName = lineName == null ? "" : lineName.trim();
+        mLineCount = Math.max(1, lineCount);
+        if (mLineBadge != null) {
+            if (TextUtils.isEmpty(mCurrentLineName)) {
+                mLineBadge.setVisibility(GONE);
+            } else {
+                mLineBadge.setText(mCurrentLineName);
+                mLineBadge.setVisibility(VISIBLE);
+            }
+        }
+        if (mLineBtn != null) {
+            mLineBtn.setText(mLineCount > 1 ? "线路(" + mLineCount + ")" : "线路");
+        }
+    }
+
+    public void setTrackCounts(int audioCount, int videoCount) {
+        mAudioTrackCount = Math.max(0, audioCount);
+        mVideoTrackCount = Math.max(0, videoCount);
+        if (mAudioTrackBtn != null) {
+            mAudioTrackBtn.setVisibility(mAudioTrackCount > 1 ? VISIBLE : GONE);
+        }
+        if (mVideoTrackBtn != null) {
+            mVideoTrackBtn.setVisibility(mVideoTrackCount > 1 ? VISIBLE : GONE);
+        }
+    }
+
+    private void resetAutoHideTimer() {
+        if (myHandle == null || myRunnable == null) return;
+        myHandle.removeCallbacks(myRunnable);
+        if (!previewMode && !mIsDragging && isBottomVisible()) {
+            myHandle.postDelayed(myRunnable, myHandleSeconds);
+        }
     }
 
     /**
@@ -426,6 +564,7 @@ public class VodController extends BaseController {
         if (mVideoSize != null) mVideoSize.setVisibility(visibility);
         if (mVideoFrameRate != null) mVideoFrameRate.setVisibility(visibility);
         if (previewMode && mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
+        if (previewMode && mStatsDetailRow != null) mStatsDetailRow.setVisibility(GONE);
     }
 
     @Override
@@ -435,13 +574,22 @@ public class VodController extends BaseController {
         updateCarEnhanceButtons();
     }
 
-    /** 播放增强按钮显示当前档位。 */
+    /** 播放增强按钮显示当前档位与选中态。 */
     private void updateCarEnhanceButtons() {
         if (mCarVideoBtn != null) {
-            mCarVideoBtn.setText("滤镜" + (CarEnhance.videoEnhanceEnabled() ? "开" : "关"));
+            int mode = CarEnhance.videoMode();
+            boolean enabled = CarEnhance.videoEnhanceEnabled();
+            String label = mode == VideoEnhancePreset.ANIME_DARK ? "滤镜·暗光"
+                    : mode == VideoEnhancePreset.ANIME_DAY ? "滤镜·日间" : "滤镜关";
+            mCarVideoBtn.setText(label);
+            mCarVideoBtn.setSelected(enabled);
+            mCarVideoBtn.setTextColor(enabled ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
         }
         if (mCarSrBtn != null) {
-            mCarSrBtn.setText("超分补帧" + (CarEnhance.videoEnhanceBoostEnabled() ? "开" : "关"));
+            boolean boostOn = CarEnhance.videoEnhanceBoostEnabled();
+            mCarSrBtn.setText("超分补帧" + (boostOn ? "开" : "关"));
+            mCarSrBtn.setSelected(boostOn);
+            mCarSrBtn.setTextColor(boostOn ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
         }
         if (mCarInterpBtn != null) {
             mCarInterpBtn.setVisibility(GONE);
@@ -449,15 +597,21 @@ public class VodController extends BaseController {
         updateAudioButtons();
         updateFrameRateDisplay();
     }
+
     private void updateAudioButtons() {
         if (mAudioCompareBtn != null) {
-            mAudioCompareBtn.setText("智能音效" + (CarEnhance.audioEnhancementEnabled() ? "开" : "关"));
+            boolean audioOn = CarEnhance.audioEnhancementEnabled();
+            mAudioCompareBtn.setText("智能音效" + (audioOn ? "开" : "关"));
+            mAudioCompareBtn.setSelected(audioOn);
+            mAudioCompareBtn.setTextColor(audioOn ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
         }
     }
 
     private void toggleSmartAudio() {
+        resetAutoHideTimer();
         CarEnhance.toggleAudioEnhancement(mCarVideoView);
         updateAudioButtons();
+        CarEnhance.toast(getContext(), CarEnhance.audioEnhancementEnabled() ? "智能音效已开启" : "原始声音直通");
     }
 
     private void updateFrameRateDisplay() {
@@ -623,6 +777,10 @@ public class VodController extends BaseController {
 
     /** 详情弹窗用的全量运行数据；取不到的项直接不放进列表。 */
     private java.util.List<String[]> collectStats() {
+        int[] usage = SystemUsage.sample(getContext());
+        if (usage != null && usage.length > 0) mLastCpu = usage[0];
+        if (usage != null && usage.length > 1) mLastMem = usage[1];
+        mLastAppCpu = SystemUsage.appCpuPercent();
         java.util.List<String[]> rows = new java.util.ArrayList<>();
         addStat(rows, "系统 CPU", mLastCpu >= 0 ? mLastCpu + "%" : null);
         addStat(rows, "应用 CPU", mLastAppCpu >= 0 ? mLastAppCpu + "%" : null);
@@ -700,8 +858,47 @@ public class VodController extends BaseController {
         mPlayLabel = findViewById(R.id.play_label);
         mPlayLoadNetSpeedRightTop = findViewById(R.id.tv_play_load_net_speed_right_top);
         mSysUsageRightTop = findViewById(R.id.tv_sys_usage_right_top);
+        mLineBadge = findViewById(R.id.tv_line_badge);
+        mStatsChip = findViewById(R.id.tv_stats_chip);
+        mStatsDetailRow = findViewById(R.id.tv_stats_detail_row);
+        mBufferingHud = findViewById(R.id.tv_buffering_hud);
+        mStallSwitchLineBtn = findViewById(R.id.tv_stall_switch_line);
+        mPausePlayPill = findViewById(R.id.tv_pause_play_pill);
         if (mSysUsageRightTop != null) {
-            mSysUsageRightTop.setOnClickListener(v -> showSystemStats());
+            mSysUsageRightTop.setOnClickListener(v -> {
+                resetAutoHideTimer();
+                showSystemStats();
+            });
+        }
+        if (mStatsChip != null) {
+            mStatsChip.setOnClickListener(v -> {
+                resetAutoHideTimer();
+                mStatsExpanded = !mStatsExpanded;
+                applyStatsExpandedVisibility();
+            });
+            mStatsChip.setOnLongClickListener(v -> {
+                resetAutoHideTimer();
+                showSystemStats();
+                return true;
+            });
+        }
+        if (mLineBadge != null) {
+            mLineBadge.setOnClickListener(v -> {
+                if (listener != null) listener.showLineDialog();
+                hideBottom();
+            });
+        }
+        if (mStallSwitchLineBtn != null) {
+            mStallSwitchLineBtn.setOnClickListener(v -> {
+                if (listener != null) listener.switchNextLine();
+            });
+        }
+        if (mPausePlayPill != null) {
+            mPausePlayPill.setOnClickListener(v -> {
+                if (!previewMode && !isLocked() && isInPlaybackState()) {
+                    togglePlay();
+                }
+            });
         }
         mSeekBar = findViewById(R.id.seekBar);
         CircleThumbDrawable seekThumb = new CircleThumbDrawable(getContext());
@@ -714,6 +911,12 @@ public class VodController extends BaseController {
         mTopRoot1 = findViewById(R.id.tv_top_l_container);
         mTopRoot2 = findViewById(R.id.tv_top_r_container);
         mPlayBtnGroup = findViewById(R.id.play_btn_group);
+        mPrimaryScroll = findViewById(R.id.play_primary_scroll);
+        mMorePanel = findViewById(R.id.play_more_panel);
+        mPlayToggleBtn = findViewById(R.id.play_toggle);
+        mEpisodeBtn = findViewById(R.id.play_episode);
+        mLineBtn = findViewById(R.id.play_line);
+        mMoreBtn = findViewById(R.id.play_more);
         tv_screen_display = findViewById(R.id.tv_screen_display);
         net_play_speed = findViewById(R.id.net_play_speed);
         mParseRoot = findViewById(R.id.parse_root);
@@ -738,9 +941,46 @@ public class VodController extends BaseController {
         mCarInterpBtn = findViewById(R.id.play_car_interp);
         mAudioCompareBtn = findViewById(R.id.play_audio_compare);
         mAudioCompareBtn.setOnClickListener(v -> toggleSmartAudio());
+        if (mPlayToggleBtn != null) {
+            mPlayToggleBtn.setOnClickListener(v -> {
+                resetAutoHideTimer();
+                if (isInPlaybackState()) {
+                    togglePlay();
+                    updatePlayToggleButton();
+                }
+            });
+        }
+        if (mEpisodeBtn != null) {
+            mEpisodeBtn.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                if (listener != null) listener.showEpisodeDialog();
+                hideBottom();
+            });
+        }
+        if (mLineBtn != null) {
+            mLineBtn.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                if (listener != null) listener.showLineDialog();
+                hideBottom();
+            });
+        }
+        if (mMoreBtn != null) {
+            mMoreBtn.setOnClickListener(v -> {
+                resetAutoHideTimer();
+                mMoreExpanded = !mMoreExpanded;
+                updateMorePanelVisibility();
+            });
+        }
+        OnTouchListener resetTimerOnTouch = (v, event) -> {
+            resetAutoHideTimer();
+            return false;
+        };
+        if (mPrimaryScroll != null) mPrimaryScroll.setOnTouchListener(resetTimerOnTouch);
+        if (mMorePanel != null) mMorePanel.setOnTouchListener(resetTimerOnTouch);
         mCarVideoBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
+                resetAutoHideTimer();
                 FastClickCheckUtil.check(v);
                 showCarVideoDialog();
             }
@@ -748,6 +988,7 @@ public class VodController extends BaseController {
         mCarSrBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
+                resetAutoHideTimer();
                 FastClickCheckUtil.check(v);
                 toggleEnhanceSwitch();
             }
@@ -854,6 +1095,11 @@ public class VodController extends BaseController {
                 }
 
                 updateSeekBarTime(progress);
+                if (mControlWrapper != null) {
+                    int duration = safeTimeMs(mControlWrapper.getDuration());
+                    int target = safeTimeMs(getSeekBarPosition(progress));
+                    updateSeekUI(mSeekStartPosition, target, duration);
+                }
             }
 
             @Override
@@ -1009,16 +1255,14 @@ public class VodController extends BaseController {
         mPlayerScaleBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 showScaleDialog();
             }
         });
         setOnTvLongClickListener(mPlayerScaleBtn, new OnLongClickListener() {
             @Override
             public boolean onLongClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 FastClickCheckUtil.check(view);
                 try {
                     mPlayerConfig.put("sc", 0);
@@ -1034,8 +1278,7 @@ public class VodController extends BaseController {
         mPlayerSpeedBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 showSpeedDialog();
             }
         });
@@ -1043,8 +1286,7 @@ public class VodController extends BaseController {
         setOnTvLongClickListener(mPlayerSpeedBtn, new OnLongClickListener() {
             @Override
             public boolean onLongClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 FastClickCheckUtil.check(view);
                 try {
                     mPlayerConfig.put("sp", 1.0f);
@@ -1060,8 +1302,7 @@ public class VodController extends BaseController {
         mPlayerIJKBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 try {
                     String ijk = mPlayerConfig.getString("ijk");
                     List<IJKCode> codecs = ApiConfig.get().getIjkCodes();
@@ -1089,13 +1330,13 @@ public class VodController extends BaseController {
         mPlayerTimeResetBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 try {
                     mPlayerConfig.put("et", 0);
                     mPlayerConfig.put("st", 0);
                     updatePlayerCfgView();
                     listener.updatePlayerCfg();
+                    Toast.makeText(getContext(), "片头片尾已重置", Toast.LENGTH_SHORT).show();
                 } catch (JSONException e) {
                     e.printStackTrace();
                 }
@@ -1104,15 +1345,18 @@ public class VodController extends BaseController {
         mPlayerTimeStartBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 try {
                     int current = safeTimeMs(mControlWrapper.getCurrentPosition());
                     int duration = safeTimeMs(mControlWrapper.getDuration());
-                    if (current > duration / 2) return;
-                    mPlayerConfig.put("st",current/1000);
+                    if (duration <= 0 || current > duration / 2) {
+                        Toast.makeText(getContext(), "请在前半段设置片头", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    mPlayerConfig.put("st", current / 1000);
                     updatePlayerCfgView();
                     listener.updatePlayerCfg();
+                    Toast.makeText(getContext(), "已设片头 " + stringForTime(current), Toast.LENGTH_SHORT).show();
                 } catch (JSONException e) {
                     e.printStackTrace();
                 }
@@ -1121,6 +1365,7 @@ public class VodController extends BaseController {
         setOnTvLongClickListener(mPlayerTimeStartBtn, new OnLongClickListener() {
             @Override
             public boolean onLongClick(View view) {
+                resetAutoHideTimer();
                 try {
                     mPlayerConfig.put("st", 0);
                     updatePlayerCfgView();
@@ -1134,15 +1379,18 @@ public class VodController extends BaseController {
         mPlayerTimeSkipBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                myHandle.removeCallbacks(myRunnable);
-                myHandle.postDelayed(myRunnable, myHandleSeconds);
+                resetAutoHideTimer();
                 try {
                     int current = safeTimeMs(mControlWrapper.getCurrentPosition());
                     int duration = safeTimeMs(mControlWrapper.getDuration());
-                    if (current < duration / 2) return;
-                    mPlayerConfig.put("et", (duration - current)/1000);
+                    if (duration <= 0 || current < duration / 2) {
+                        Toast.makeText(getContext(), "请在后半段设置片尾", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    mPlayerConfig.put("et", (duration - current) / 1000);
                     updatePlayerCfgView();
                     listener.updatePlayerCfg();
+                    Toast.makeText(getContext(), "已设片尾 " + stringForTime(duration - current), Toast.LENGTH_SHORT).show();
                 } catch (JSONException e) {
                     e.printStackTrace();
                 }
@@ -1151,6 +1399,7 @@ public class VodController extends BaseController {
         setOnTvLongClickListener(mPlayerTimeSkipBtn, new OnLongClickListener() {
             @Override
             public boolean onLongClick(View view) {
+                resetAutoHideTimer();
                 try {
                     mPlayerConfig.put("et", 0);
                     updatePlayerCfgView();
@@ -1216,35 +1465,41 @@ public class VodController extends BaseController {
         seekTime.setVisibility(disPlay);
         net_play_speed.setVisibility(disPlay);
         mPlayPauseTime.setVisibility(disPlay);
-        mScreenDisplay.setTextColor(disPlay==VISIBLE?getResources().getColor(R.color.color_02F8E1): Color.WHITE);
+        mScreenDisplay.setSelected(disPlay == VISIBLE);
+        mScreenDisplay.setTextColor(disPlay == VISIBLE ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
         mScreenDisplay.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
-                int disPlay =(Hawk.get(HawkConfig.SCREEN_DISPLAY, GONE) == VISIBLE) ? GONE : VISIBLE;
+                resetAutoHideTimer();
+                int disPlay = (Hawk.get(HawkConfig.SCREEN_DISPLAY, GONE) == VISIBLE) ? GONE : VISIBLE;
                 tv_screen_display.setVisibility(disPlay);
                 seekTime.setVisibility(disPlay);
                 net_play_speed.setVisibility(disPlay);
-                if(disPlay==VISIBLE)mPlayPauseTime.setVisibility(disPlay);
+                if (disPlay == VISIBLE) mPlayPauseTime.setVisibility(disPlay);
                 Hawk.put(HawkConfig.SCREEN_DISPLAY, disPlay);
-                mScreenDisplay.setTextColor(disPlay==VISIBLE?getResources().getColor(R.color.color_02F8E1): Color.WHITE);
+                mScreenDisplay.setSelected(disPlay == VISIBLE);
+                mScreenDisplay.setTextColor(disPlay == VISIBLE ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
                 hideBottom();
             }
         });
         mCastBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View view) {
+                resetAutoHideTimer();
                 if (listener != null) listener.clickCast();
             }
         });
-        if (Build.VERSION.SDK_INT < 30) {
-            mCastBtn.setVisibility(GONE);
-        } else {
-            mCastBtn.setVisibility(VISIBLE);
+        // B01 车机隐藏投屏与 IJK 硬解按钮
+        mCastBtn.setVisibility(GONE);
+        mPlayerIJKBtn.setVisibility(GONE);
+        if (mPlayToggleBtn != null && mMoreBtn != null) {
+            mMoreBtn.setNextFocusRightId(R.id.play_toggle);
+            mPlayToggleBtn.setNextFocusLeftId(R.id.play_more);
+            mPlayToggleBtn.setNextFocusRightId(R.id.play_pre);
+            mPreBtn.setNextFocusLeftId(R.id.play_toggle);
+            mPreBtn.setNextFocusRightId(R.id.play_next);
+            mNextBtn.setNextFocusLeftId(R.id.play_pre);
         }
-        mScreenDisplay.setNextFocusRightId(R.id.play_pre);
-        mPreBtn.setNextFocusLeftId(R.id.screen_display);
-        mPreBtn.setNextFocusRightId(R.id.play_next);
-        mNextBtn.setNextFocusLeftId(R.id.play_pre);
     }
 
     private void showScaleDialog() {
@@ -1401,7 +1656,8 @@ public class VodController extends BaseController {
         mPlayerTimeResetBtn.setVisibility(VISIBLE);
         mZimuBtn.setVisibility(VISIBLE);
         mScreenDisplay.setVisibility(VISIBLE);
-        mCastBtn.setVisibility(Build.VERSION.SDK_INT < 30 ? GONE : VISIBLE);
+        mCastBtn.setVisibility(GONE);
+        mPlayerIJKBtn.setVisibility(GONE);
         if (mPlayerConfig != null) updatePlayerCfgView();
     }
 
@@ -1447,18 +1703,26 @@ public class VodController extends BaseController {
 
     void updatePlayerCfgView() {
         try {
-            int playerType = mPlayerConfig.getInt("pl");
-            mPlayerScaleBtn.setText(PlayerHelper.getScaleName(mPlayerConfig.getInt("sc")));
-            mPlayerIJKBtn.setText(getCodecShortName(mPlayerConfig.getString("ijk")));
-            mPlayerIJKBtn.setVisibility(playerType == 1 ? VISIBLE : GONE);
-            mPlayerScaleBtn.setText(PlayerHelper.getScaleName(mPlayerConfig.getInt("sc")));
-            mPlayerSpeedBtn.setText(mPlayerConfig.getDouble("sp") + "x");
+            int scaleType = mPlayerConfig.getInt("sc");
+            double speed = mPlayerConfig.getDouble("sp");
             int start = mPlayerConfig.getInt("st");
             int end = mPlayerConfig.getInt("et");
-            mPlayerTimeStartBtn.setText(start == 0 ? "片头" : stringForTime(start * 1000));
-            mPlayerTimeSkipBtn.setText(end == 0 ? "片尾" : stringForTime(end * 1000));
-            mAudioTrackBtn.setVisibility((playerType == 1 || playerType == 2) ? VISIBLE : GONE);
-            mVideoTrackBtn.setVisibility((playerType == 1 || playerType == 2) ? VISIBLE : GONE);
+            mPlayerScaleBtn.setText(PlayerHelper.getScaleName(scaleType));
+            mPlayerScaleBtn.setSelected(scaleType != 0);
+            mPlayerScaleBtn.setTextColor(scaleType != 0 ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerIJKBtn.setVisibility(GONE);
+            mPlayerSpeedBtn.setText(speed + "x");
+            boolean speedModified = Math.abs(speed - 1.0) > 0.01;
+            mPlayerSpeedBtn.setSelected(speedModified);
+            mPlayerSpeedBtn.setTextColor(speedModified ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerTimeStartBtn.setText(start == 0 ? "片头" : "片头 " + stringForTime(start * 1000));
+            mPlayerTimeStartBtn.setSelected(start > 0);
+            mPlayerTimeStartBtn.setTextColor(start > 0 ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mPlayerTimeSkipBtn.setText(end == 0 ? "片尾" : "片尾 " + stringForTime(end * 1000));
+            mPlayerTimeSkipBtn.setSelected(end > 0);
+            mPlayerTimeSkipBtn.setTextColor(end > 0 ? getResources().getColor(R.color.color_02F8E1) : Color.WHITE);
+            mAudioTrackBtn.setVisibility(mAudioTrackCount > 1 ? VISIBLE : GONE);
+            mVideoTrackBtn.setVisibility(mVideoTrackCount > 1 ? VISIBLE : GONE);
         } catch (JSONException e) {
             e.printStackTrace();
         }
@@ -1500,6 +1764,10 @@ public class VodController extends BaseController {
         void playPre();
 
         void showEpisodeDialog();
+
+        void showLineDialog();
+
+        void switchNextLine();
 
         void prepared();
 
@@ -1552,23 +1820,37 @@ public class VodController extends BaseController {
     }
 
     private void beginSeekBarTracking() {
-        keepSeekBarActive();
+        if (previewMode) {
+            hideAllOverlaysForPreview();
+            return;
+        }
+        if (myHandle != null && myRunnable != null) {
+            myHandle.removeCallbacks(myRunnable);
+        }
+        mHandler.removeMessages(1002);
+        mHandler.removeMessages(1003);
+        if (mBottomRoot != null && mBottomRoot.getVisibility() != VISIBLE) {
+            mHandler.sendEmptyMessage(1002);
+        }
         if (mIsDragging) {
             return;
         }
         mIsDragging = true;
+        mSeekStartPosition = mControlWrapper == null ? 0 : safeTimeMs(mControlWrapper.getCurrentPosition());
         mControlWrapper.stopProgress();
         mControlWrapper.stopFadeOut();
     }
 
     private void finishSeekBarTracking() {
-        keepSeekBarActive();
         long newPosition = getSeekBarPosition(mSeekBar.getProgress());
         mControlWrapper.seekTo(newPosition);
         mIsDragging = false;
         mSeekBarKeyTracking = false;
+        mHandler.removeMessages(1001);
+        mHandler.sendEmptyMessageDelayed(1001, 400);
         mControlWrapper.startProgress();
         mControlWrapper.startFadeOut();
+        resetAutoHideTimer();
     }
 
     private long getSeekBarPosition(int progress) {
@@ -1714,21 +1996,65 @@ public class VodController extends BaseController {
     @Override
     protected void updateSeekUI(int curr, int seekTo, int duration) {
         super.updateSeekUI(curr, seekTo, duration);
-        if (seekTo > curr) {
+        if (seekTo >= curr) {
             mProgressIcon.setImageResource(R.drawable.exo_icon_fastforward);
         } else {
             mProgressIcon.setImageResource(R.drawable.exo_icon_rewind);
         }
-        mProgressText.setText(stringForTime(seekTo) + " / " + stringForTime(duration));
+        int deltaSec = (seekTo - curr) / 1000;
+        String deltaStr = deltaSec > 0 ? " (+" + deltaSec + "s)"
+                : deltaSec < 0 ? " (" + deltaSec + "s)" : " (0s)";
+        mProgressText.setText(stringForTime(seekTo) + deltaStr + " / " + stringForTime(duration));
         mHandler.sendEmptyMessage(1000);
         mHandler.removeMessages(1001);
-        mHandler.sendEmptyMessageDelayed(1001, 1000);
+        if (!mIsDragging) {
+            mHandler.sendEmptyMessageDelayed(1001, 1000);
+        }
+    }
+
+    @Override
+    protected void onDoubleTapResumed() {
+        if (previewMode || mProgressRoot == null || mProgressIcon == null || mProgressText == null) return;
+        mProgressIcon.setImageResource(R.drawable.exo_icon_play);
+        mProgressText.setText("继续播放");
+        mHandler.sendEmptyMessage(1000);
+        mHandler.removeMessages(1001);
+        mHandler.sendEmptyMessageDelayed(1001, 400);
+    }
+
+    private void hideBufferingHud() {
+        mIsBufferingState = false;
+        mBufferingStartMs = 0L;
+        if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
+        if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
+        if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
+    }
+
+    private void showBufferingHud() {
+        if (!mIsBufferingState) {
+            mIsBufferingState = true;
+            mBufferingStartMs = SystemClock.elapsedRealtime();
+        }
+        if (previewMode) {
+            if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
+            if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
+            if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
+            return;
+        }
+        long speed = mControlWrapper == null ? 0L : mControlWrapper.getTcpSpeed();
+        String speedText = PlayerHelper.getDisplaySpeedBytes(speed, true);
+        if (mBufferingHud != null) mBufferingHud.setVisibility(VISIBLE);
+        if (mPlayLoadNetSpeed != null) {
+            mPlayLoadNetSpeed.setText("缓冲中 · " + speedText);
+            mPlayLoadNetSpeed.setVisibility(VISIBLE);
+        }
     }
 
     @Override
     protected void onPlayStateChanged(int playState) {
         super.onPlayStateChanged(playState);
         videoPlayState = playState;
+        updatePlayToggleButton();
         if (playState == VideoView.STATE_PLAYING
                 || playState == VideoView.STATE_PREPARED
                 || playState == VideoView.STATE_BUFFERED) {
@@ -1738,19 +2064,23 @@ public class VodController extends BaseController {
         }
         switch (playState) {
             case VideoView.STATE_IDLE:
+                hideBufferingHud();
                 break;
             case VideoView.STATE_PLAYING:
+                hideBufferingHud();
                 initLandscapePortraitBtnInfo();
                 startProgress();
                 break;
             case VideoView.STATE_PAUSED:
+                hideBufferingHud();
                 if (previewMode) {
                     hideAllOverlaysForPreview();
                     break;
                 }
                 mTopRoot1.setVisibility(GONE);
-//                mTopRoot2.setVisibility(GONE);
                 mPlayLoadNetSpeedRightTop.setVisibility(GONE);
+                if (mStatsChip != null) mStatsChip.setVisibility(GONE);
+                if (mStatsDetailRow != null) mStatsDetailRow.setVisibility(GONE);
                 if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
                 if (isBottomVisible()) {
                     hideBottom();
@@ -1759,19 +2089,23 @@ public class VodController extends BaseController {
                 mPlayTitle.setVisibility(VISIBLE);
                 break;
             case VideoView.STATE_ERROR:
+                hideBufferingHud();
                 listener.errReplay();
                 break;
             case VideoView.STATE_PREPARED:
-                mPlayLoadNetSpeed.setVisibility(GONE);
+                hideBufferingHud();
                 hideLiveAboutBtn();
                 listener.prepared();
                 break;
             case VideoView.STATE_BUFFERED:
+                hideBufferingHud();
+                break;
             case VideoView.STATE_PREPARING:
             case VideoView.STATE_BUFFERING:
-                mPlayLoadNetSpeed.setVisibility(GONE);
+                showBufferingHud();
                 break;
             case VideoView.STATE_PLAYBACK_COMPLETED:
+                hideBufferingHud();
                 listener.playNext(true);
                 break;
         }
@@ -2027,8 +2361,16 @@ public class VodController extends BaseController {
 
     @Override
     protected void onDetachedFromWindow() {
+        stopFpsTicker();
+        if (myHandle != null && myRunnable != null) {
+            myHandle.removeCallbacks(myRunnable);
+        }
+        if (mHandler != null) {
+            mHandler.removeCallbacks(myRunnable2);
+            mHandler.removeCallbacks(lockRunnable);
+            mHandler.removeCallbacks(portraitEpisodeTitleRunnable);
+        }
         super.onDetachedFromWindow();
-        mHandler.removeCallbacks(myRunnable2);
     }
 
 
@@ -2266,14 +2608,14 @@ public class VodController extends BaseController {
         private boolean active;
 
         CircleThumbDrawable(Context context) {
-            normalSize = dp(context, 12);
-            activeSize = dp(context, 16);
-            strokeWidth = dp(context, 2);
+            normalSize = AutoSizeUtils.mm2px(context, 16);
+            activeSize = AutoSizeUtils.mm2px(context, 22);
+            strokeWidth = AutoSizeUtils.mm2px(context, 3);
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(Color.WHITE);
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeWidth(strokeWidth);
-            strokePaint.setColor(Color.parseColor("#FF4081"));
+            strokePaint.setColor(Color.parseColor("#02F8E1"));
         }
 
         @Override
