@@ -23,4 +23,4 @@
 
 ## 当前状态
 
-2026-12-14：当前已发布 **3.1.0-car.7-r114 / versionCode 86**（代码提交 `59a3e40c`，最终包 SHA `3dab4e14…`）。本轮在完整保留 `r113` 全部交互、双层播放控制栏、48mm 进度条、全屏自动切线、异步封面 `LruCache`、Room WAL、DiagLog/CabinAudioRecorder 与稳定性升级的基础上，按用户审美反馈全面回归原版沉稳实心哑光原生车机设计语言：去除 11 组控件的网页感细线框描边与荧光青色 `#02F8E1`（回归原生实心主题蓝 `#BD0CADE2` + 纯白文字）、去除首页顶栏重复导航按钮与下拉线框、去除搜索页亮橙按钮并恢复均衡三栏键盘、重排设置页消除底部 5 列拥挤、恢复高级设置紧凑单行不裁切条目，并修正诊断片左上角 HUD 与标题重叠。实现与验收边界见 `car/handover/R114-NATIVE-CAR-DESIGN-REFINEMENT-RELEASE.md`。
+2026-12-15：当前已发布 **3.1.0-car.7-r115 / versionCode 87**（代码提交 `d983af7f`，最终包 SHA `f1c46eed…`）。针对手机 5G 热点带宽充足但看番剧下载被单条海外 TCP 连接限速在 ~100–250 KB/s 频繁卡顿的根因，新增 `HlsPrefetchEngine` + `HlsPrefetchDataSource`（6 路独立 HTTP/1.1 并发切片滑动预取、24 MiB 内存上限、慢切片自动竞速对冲、直播/主清单自动旁路）与 `SmartMediaDns`（IPv4 优先、60s 缓存、健康多 IP 轮询与失败节点 60s 冷却），同时修复远端 `spider.jar` 动态注入「弹幕搜索」按钮在播放栏的错位重叠，并将车主真实订阅与「爱动漫」实播强制验收规则写入项目规范。主机回归 36/36 全绿，MuMu 2880×1620 真实订阅「爱动漫」实播验收实测网速提升至 `641 KB/s–1.6 MB/s`（`hits=11 stream=5 miss=0 hedge win=1`）。详见 `car/handover/R115-HLS-PARALLEL-PREFETCH-SMART-DNS-RELEASE.md`。
