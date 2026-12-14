@@ -16,7 +16,7 @@
             android:id="@+id/ivThumb"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:scaleType="fitXY" />
+            android:scaleType="centerCrop" />
 
         <!-- 底部渐变遮罩：与海报同圆角，标题和更新信息共用一条连续底衬 -->
         <View

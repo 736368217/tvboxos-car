@@ -7,21 +7,27 @@
     android:padding="@dimen/vs_1">
 
     <FrameLayout
-        android:layout_width="@dimen/vs_180"
-        android:layout_height="@dimen/vs_240">
+        android:layout_width="@dimen/vs_214"
+        android:layout_height="@dimen/vs_300">
 
         <ImageView
             android:id="@+id/ivThumb"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:padding="@dimen/vs_1"
-            android:scaleType="fitXY" />
+            android:scaleType="centerCrop" />
+
+        <View
+            android:id="@+id/thumbScrim"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/vs_170"
+            android:layout_gravity="bottom"
+            android:background="@drawable/shape_thumb_scrim" />
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="@dimen/vs_5"
-            android:layout_marginTop="@dimen/vs_5"
+            android:layout_marginLeft="@dimen/vs_8"
+            android:layout_marginTop="@dimen/vs_8"
             android:layout_marginRight="@dimen/vs_5"
             android:orientation="horizontal">
 
@@ -34,11 +40,13 @@
                 android:background="@drawable/shape_thumb_year"
                 android:ellipsize="end"
                 android:gravity="center"
-                android:paddingLeft="@dimen/vs_5"
-                android:paddingRight="@dimen/vs_5"
+                android:paddingLeft="@dimen/vs_6"
+                android:paddingTop="@dimen/vs_2"
+                android:paddingRight="@dimen/vs_6"
+                android:paddingBottom="@dimen/vs_2"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_20" />
+                android:textSize="@dimen/ts_16" />
 
         </LinearLayout>
 
@@ -47,33 +55,30 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
             android:orientation="vertical"
-            android:padding="@dimen/vs_1">
+            android:paddingLeft="@dimen/vs_8"
+            android:paddingRight="@dimen/vs_8"
+            android:paddingBottom="@dimen/vs_6">
 
             <TextView
                 android:id="@+id/tvNote"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="bottom"
-                android:layout_marginLeft="@dimen/vs_5"
-                android:layout_marginRight="@dimen/vs_5"
-                android:layout_marginBottom="@dimen/vs_5"
-                android:background="@drawable/shape_thumb_note"
+                android:layout_gravity="start"
                 android:ellipsize="end"
-                android:gravity="center"
-                android:paddingLeft="@dimen/vs_5"
-                android:paddingRight="@dimen/vs_5"
+                android:gravity="start"
+                android:maxWidth="@dimen/vs_190"
                 android:singleLine="true"
-                android:textColor="@android:color/white"
-                android:textSize="@dimen/ts_20" />
+                android:textColor="@color/color_CCFFFFFF"
+                android:textSize="@dimen/ts_16" />
 
             <TextView
                 android:id="@+id/tvName"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/shape_thumb_bottom_name"
+                android:layout_marginTop="@dimen/vs_2"
                 android:ellipsize="marquee"
+                android:gravity="start"
                 android:marqueeRepeatLimit="marquee_forever"
-                android:padding="@dimen/vs_5"
                 android:singleLine="true"
                 android:textColor="@android:color/white"
                 android:textSize="@dimen/ts_22" />

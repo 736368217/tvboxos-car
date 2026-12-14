@@ -29,13 +29,20 @@ public class CollectAdapter extends BaseQuickAdapter<VodCollect, BaseViewHolder>
         FrameLayout tvDel = helper.getView(R.id.delFrameLayout);
         tvDel.setVisibility(HawkConfig.hotVodDelete ? View.VISIBLE : View.GONE);
 
-        helper.setVisible(R.id.tvLang, false);
-        helper.setVisible(R.id.tvArea, false);
-        helper.setVisible(R.id.tvNote, false);
+        helper.getView(R.id.tvLang).setVisibility(View.GONE);
+        helper.getView(R.id.tvArea).setVisibility(View.GONE);
+        helper.getView(R.id.tvNote).setVisibility(View.GONE);
         helper.setText(R.id.tvName, item.name);
         TextView tvYear = helper.getView(R.id.tvYear);
         SourceBean source = ApiConfig.get().getSource(item.sourceKey);
-        tvYear.setText(source != null ? source.getName() : "");
+        String siteName = source != null ? source.getName() : "";
+        if (TextUtils.isEmpty(siteName)) {
+            tvYear.setText("");
+            tvYear.setVisibility(View.GONE);
+        } else {
+            tvYear.setText(siteName);
+            tvYear.setVisibility(View.VISIBLE);
+        }
 
         ImageView ivThumb = helper.getView(R.id.ivThumb);
         int width = AutoSizeUtils.mm2px(mContext, ImgUtil.defaultWidth);

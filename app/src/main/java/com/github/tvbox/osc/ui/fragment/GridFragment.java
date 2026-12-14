@@ -6,7 +6,7 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.animation.BounceInterpolator;
+import android.view.animation.DecelerateInterpolator;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -63,6 +63,7 @@ public class GridFragment extends BaseLazyFragment {
     private TvRecyclerView mGridView;
     private SourceViewModel sourceViewModel;
     private GridFilterDialog gridFilterDialog;
+    private final List<GridFilterKVAdapter> filterAdapters = new ArrayList<>();
     private GridAdapter gridAdapter;
     private int page = 1;
     private int maxPage = 1;
@@ -108,9 +109,26 @@ public class GridFragment extends BaseLazyFragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         TvRecyclerView gridView = view.findViewById(R.id.mGridView);
-        if (gridView != null && gridView.getLayoutManager() == null) {
-            gridView.setLayoutManager(new V7LinearLayoutManager(mContext, 1, false));
+        if (gridView != null) {
+            if (gridView.getLayoutManager() == null) {
+                gridView.setLayoutManager(new V7LinearLayoutManager(mContext, 1, false));
+            }
+            if (gridView.getAdapter() == null) {
+                gridView.setAdapter(new GridAdapter(false, null));
+            }
         }
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (gridFilterDialog != null) {
+            if (gridFilterDialog.isShowing()) {
+                gridFilterDialog.dismiss();
+            }
+            gridFilterDialog = null;
+        }
+        filterAdapters.clear();
+        super.onDestroyView();
     }
 
     @Override
@@ -224,12 +242,16 @@ public class GridFragment extends BaseLazyFragment {
         mGridView.setOnItemListener(new TvRecyclerView.OnItemListener() {
             @Override
             public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
+                }
             }
 
             @Override
             public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.05f).scaleY(1.05f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
+                }
             }
 
             @Override
@@ -498,10 +520,10 @@ public class GridFragment extends BaseLazyFragment {
 
     public void setFilterDialogData() {
         Context context = getContext();
+        if (context == null || gridFilterDialog == null || sortData == null) return;
         LayoutInflater inflater = LayoutInflater.from(context);
-        assert context != null;
-        final int defaultColor = ContextCompat.getColor(context, R.color.color_FFFFFF);
-        final int selectedColor = ContextCompat.getColor(context, R.color.color_02F8E1);
+        gridFilterDialog.filterRoot.removeAllViews();
+        filterAdapters.clear();
         // 遍历过滤条件数据
         for (MovieSort.SortFilter filter : sortData.filters) {
             View line = inflater.inflate(R.layout.item_grid_filter, gridFilterDialog.filterRoot, false);
@@ -515,40 +537,39 @@ public class GridFragment extends BaseLazyFragment {
             final String key = filter.key;
             final ArrayList<String> values = new ArrayList<>(filter.values.keySet());
             final ArrayList<String> keys = new ArrayList<>(filter.values.values());
+            adapter.setOptions(values, keys, sortData.filterSelect.get(key));
             adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                // 用于记录上一次选中的 view
-                View previousSelectedView = null;
                 @Override
-                public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                public void onItemClick(BaseQuickAdapter a, View view, int position) {
                     String currentSelection = sortData.filterSelect.get(key);
-                    String newSelection = keys.get(position);
+                    String newSelection = adapter.getKeyAt(position);
+                    if (newSelection == null) return;
                     if (currentSelection == null || !currentSelection.equals(newSelection)) {
-                        // 更新选中状态
                         sortData.filterSelect.put(key, newSelection);
-                        updateViewStyle(view, selectedColor, true);
-                        if (previousSelectedView != null) {
-                            updateViewStyle(previousSelectedView, defaultColor, false);
-                        }
-                        previousSelectedView = view;
+                        adapter.setSelectedKey(newSelection);
                     } else {
-                        // 取消选中
                         sortData.filterSelect.remove(key);
-                        if (previousSelectedView != null) {
-                            updateViewStyle(previousSelectedView, defaultColor, false);
-                        }
-                        previousSelectedView = null;
+                        adapter.setSelectedKey(null);
                     }
                     forceRefresh();
                 }
-                private void updateViewStyle(View view, int color, boolean isBold) {
-                    TextView valueTv = view.findViewById(R.id.filterValue);
-                    valueTv.getPaint().setFakeBoldText(isBold);
-                    valueTv.setTextColor(color);
-                }
             });
-            adapter.setNewData(values);
+            filterAdapters.add(adapter);
             gridFilterDialog.filterRoot.addView(line);
         }
+        gridFilterDialog.setOnResetListener(() -> {
+            if (sortData != null) {
+                sortData.filterSelect.clear();
+            }
+            for (GridFilterKVAdapter a : filterAdapters) {
+                a.setSelectedKey(null);
+            }
+            forceRefresh();
+        });
+    }
+
+    protected void onLoadSirReload() {
+        forceRefresh();
     }
 
     public void forceRefresh() {

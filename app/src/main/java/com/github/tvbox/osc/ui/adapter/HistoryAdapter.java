@@ -37,13 +37,22 @@ public class HistoryAdapter extends BaseQuickAdapter<VodInfo, BaseViewHolder> {
         SourceBean bean = ApiConfig.get().getSource(item.sourceKey);
         String siteName = bean != null ? bean.getName() : "";
         if (siteName.isEmpty()) siteName = item.sourceName == null ? "" : item.sourceName;
-        tvYear.setText(siteName);
-        helper.setVisible(R.id.tvLang, false);
-        helper.setVisible(R.id.tvArea, false);
-        if (item.note == null || item.note.isEmpty()) {
-            helper.setVisible(R.id.tvNote, false);
+        if (siteName.isEmpty()) {
+            tvYear.setText("");
+            tvYear.setVisibility(View.GONE);
         } else {
-            helper.setText(R.id.tvNote, item.note);
+            tvYear.setText(siteName);
+            tvYear.setVisibility(View.VISIBLE);
+        }
+        helper.getView(R.id.tvLang).setVisibility(View.GONE);
+        helper.getView(R.id.tvArea).setVisibility(View.GONE);
+        TextView tvNote = helper.getView(R.id.tvNote);
+        if (item.note == null || item.note.isEmpty()) {
+            tvNote.setText("");
+            tvNote.setVisibility(View.GONE);
+        } else {
+            tvNote.setText(item.note);
+            tvNote.setVisibility(View.VISIBLE);
         }
         helper.setText(R.id.tvName, item.name);
         ImageView ivThumb = helper.getView(R.id.ivThumb);

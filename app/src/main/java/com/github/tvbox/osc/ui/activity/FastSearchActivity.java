@@ -12,7 +12,7 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.view.View;
-import android.view.animation.BounceInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -71,8 +71,8 @@ public class FastSearchActivity extends BaseActivity {
     private static final int SEARCH_PUMP_SECONDS = 2;
     private static final int SEARCH_NEXT_BATCH_SECONDS = 3;
     private static final int SEARCH_SITE_TIMEOUT_SECONDS = 15;
-    private static final long POSTER_FOCUS_ANIM_DURATION = 300L;
-    private static final float POSTER_FOCUS_SCALE = 1.05f;
+    private static final long POSTER_FOCUS_ANIM_DURATION = 120L;
+    private static final float POSTER_FOCUS_SCALE = 1.04f;
     private static final String SEARCH_ALL_NAME = "\u5168\u90e8";
     private LinearLayout llLayout;
     private TextView mSearchTitle;
@@ -123,6 +123,17 @@ public class FastSearchActivity extends BaseActivity {
         EventBus.getDefault().register(this);
         llLayout = findViewById(R.id.llLayout);
         mSearchTitle = findViewById(R.id.mSearchTitle);
+        mSearchTitle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                Intent intent = new Intent(mContext, SearchActivity.class);
+                intent.putExtra(SearchActivity.EXTRA_EDIT_TITLE, searchTitle);
+                intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(intent);
+                finish();
+            }
+        });
         mGridView = findViewById(R.id.mGridView);
         mGridViewWord = findViewById(R.id.mGridViewWord);
         mGridViewFilter = findViewById(R.id.mGridViewFilter);
@@ -250,7 +261,7 @@ public class FastSearchActivity extends BaseActivity {
                 .scaleX(scale)
                 .scaleY(scale)
                 .setDuration(POSTER_FOCUS_ANIM_DURATION)
-                .setInterpolator(new BounceInterpolator())
+                .setInterpolator(new DecelerateInterpolator())
                 .start();
     }
 
@@ -560,8 +571,8 @@ public class FastSearchActivity extends BaseActivity {
         searchResult();
     }
 
-    private ExecutorService searchExecutorService = null;
-    private ScheduledExecutorService searchTimeoutExecutor = null;
+    private volatile ExecutorService searchExecutorService = null;
+    private volatile ScheduledExecutorService searchTimeoutExecutor = null;
     private final AtomicInteger allRunCount = new AtomicInteger(0);
     private final Set<String> pendingSearchKeys = Collections.synchronizedSet(new HashSet<String>());
     private final List<SearchTask> waitingSearchTasks = Collections.synchronizedList(new ArrayList<SearchTask>());
@@ -582,14 +593,16 @@ public class FastSearchActivity extends BaseActivity {
 
     private void searchResult() {
         try {
-            if (searchExecutorService != null) {
-                searchExecutorService.shutdownNow();
-                searchExecutorService = null;
+            ExecutorService exec = searchExecutorService;
+            searchExecutorService = null;
+            if (exec != null) {
+                exec.shutdownNow();
                 JsLoader.stopAll();
             }
-            if (searchTimeoutExecutor != null) {
-                searchTimeoutExecutor.shutdownNow();
-                searchTimeoutExecutor = null;
+            ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+            searchTimeoutExecutor = null;
+            if (timeoutExec != null) {
+                timeoutExec.shutdownNow();
             }
         } catch (Throwable th) {
             th.printStackTrace();
@@ -737,72 +750,92 @@ public class FastSearchActivity extends BaseActivity {
         }
     }
 
+    private boolean isActivityGone() {
+        return isFinishing() || isDestroyed();
+    }
+
     private void scheduleSearchAdvance(final String sourceKey, final String searchToken) {
-        if (searchTimeoutExecutor == null) return;
-        searchTimeoutExecutor.schedule(new Runnable() {
-            @Override
-            public void run() {
-                if (!isCurrentSearchToken(searchToken)) return;
-                if (isSearchPending(sourceKey, searchToken) && releaseSearchSlot(sourceKey, searchToken)) {
-                    startNextSearchTask(searchToken);
+        ScheduledExecutorService executor = searchTimeoutExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        try {
+            executor.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isCurrentSearchToken(searchToken)) return;
+                    if (isSearchPending(sourceKey, searchToken) && releaseSearchSlot(sourceKey, searchToken)) {
+                        startNextSearchTask(searchToken);
+                    }
                 }
-            }
-        }, SEARCH_NEXT_BATCH_SECONDS, TimeUnit.SECONDS);
+            }, SEARCH_NEXT_BATCH_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private void startSearchPump(final String searchToken) {
-        if (searchTimeoutExecutor == null) return;
-        searchTimeoutExecutor.scheduleWithFixedDelay(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (!isCurrentSearchToken(searchToken) || allRunCount.get() <= 0) return;
-                    if (getWaitingSearchCount() > 0) {
-                        startNextSearchBatch(searchToken);
-                        updateSearchStatusOnUiThread();
+        ScheduledExecutorService executor = searchTimeoutExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        try {
+            executor.scheduleWithFixedDelay(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (!isCurrentSearchToken(searchToken) || allRunCount.get() <= 0) return;
+                        if (getWaitingSearchCount() > 0) {
+                            startNextSearchBatch(searchToken);
+                            updateSearchStatusOnUiThread();
+                        }
+                    } catch (Throwable th) {
+                        th.printStackTrace();
                     }
-                } catch (Throwable th) {
-                    th.printStackTrace();
                 }
-            }
-        }, SEARCH_PUMP_SECONDS, SEARCH_PUMP_SECONDS, TimeUnit.SECONDS);
+            }, SEARCH_PUMP_SECONDS, SEARCH_PUMP_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private void updateSearchStatusOnUiThread() {
+        if (isActivityGone()) return;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (isActivityGone()) return;
                 updateSearchStatus();
             }
         });
     }
 
     private void scheduleSearchTimeout(final String sourceKey, final String searchToken) {
-        if (searchTimeoutExecutor == null) return;
-        searchTimeoutExecutor.schedule(new Runnable() {
-            @Override
-            public void run() {
-                if (!isCurrentSearchToken(searchToken)) return;
-                if (markSearchFinished(sourceKey, searchToken)) {
-                    timedOutSearchCount.incrementAndGet();
-                    releaseSearchSlotAndStartNext(sourceKey, searchToken);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            updateSearchStatus();
-                            finishSearchIfDone();
-                        }
-                    });
+        ScheduledExecutorService executor = searchTimeoutExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        try {
+            executor.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isCurrentSearchToken(searchToken)) return;
+                    if (markSearchFinished(sourceKey, searchToken)) {
+                        timedOutSearchCount.incrementAndGet();
+                        releaseSearchSlotAndStartNext(sourceKey, searchToken);
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (isActivityGone()) return;
+                                updateSearchStatus();
+                                finishSearchIfDone();
+                            }
+                        });
+                    }
                 }
-            }
-        }, SEARCH_SITE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            }, SEARCH_SITE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private boolean submitSearchTask(SearchTask task) {
         if (!isSearchPending(task.sourceKey, task.searchToken)) return false;
-        if (searchExecutorService == null || searchExecutorService.isShutdown()) return false;
+        ExecutorService executor = searchExecutorService;
+        if (executor == null || executor.isShutdown()) return false;
         try {
-            searchExecutorService.execute(task);
+            executor.execute(task);
         } catch (RejectedExecutionException e) {
             return false;
         }
@@ -884,14 +917,16 @@ public class FastSearchActivity extends BaseActivity {
 
     private void pauseSearchTasks() {
         try {
-            if (searchExecutorService != null) {
-                searchExecutorService.shutdownNow();
-                searchExecutorService = null;
+            ExecutorService exec = searchExecutorService;
+            searchExecutorService = null;
+            if (exec != null) {
+                exec.shutdownNow();
                 JsLoader.stopAll();
             }
-            if (searchTimeoutExecutor != null) {
-                searchTimeoutExecutor.shutdownNow();
-                searchTimeoutExecutor = null;
+            ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+            searchTimeoutExecutor = null;
+            if (timeoutExec != null) {
+                timeoutExec.shutdownNow();
             }
             searchPaused = allRunCount.get() > 0;
             if (searchPaused) {
@@ -959,14 +994,22 @@ public class FastSearchActivity extends BaseActivity {
     private void finishSearchIfDone() {
         if (allRunCount.get() > 0) return;
         searchPaused = false;
-        updateSearchStatus();
-        if (searchAdapter.getData().size() == 0 && resultVods.isEmpty()) {
-            showEmpty();
+        if (!isActivityGone()) {
+            updateSearchStatus();
+            if (searchAdapter != null && searchAdapter.getData().size() == 0 && resultVods.isEmpty()) {
+                showEmpty();
+            }
         }
         cancel();
-        if (searchTimeoutExecutor != null) {
-            searchTimeoutExecutor.shutdownNow();
-            searchTimeoutExecutor = null;
+        ExecutorService exec = searchExecutorService;
+        searchExecutorService = null;
+        if (exec != null) {
+            exec.shutdownNow();
+        }
+        ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+        searchTimeoutExecutor = null;
+        if (timeoutExec != null) {
+            timeoutExec.shutdownNow();
         }
     }
 
@@ -1001,16 +1044,16 @@ public class FastSearchActivity extends BaseActivity {
             firstLine = "\u5df2\u6682\u505c " + finished + "/" + total;
             secondLine = "\u7ed3\u679c " + results + " \u00b7 \u5f85 " + pending;
         } else if (pending <= 0) {
-            firstLine = "\u641c\u7d22\u5b8c\u6210 " + results;
+            firstLine = "\u641c\u7d22\u5b8c\u6210 " + results + " \u270e";
             secondLine = "\u6e90 " + total + "/" + total;
             if (timeouts > 0) {
                 secondLine += " \u00b7 \u8d85\u65f6 " + timeouts;
             }
         } else if (started >= total) {
-            firstLine = finished > 0 ? "\u7b49\u6162\u6e90 " + pending : "\u7b49\u5f85\u8fd4\u56de " + pending;
+            firstLine = finished > 0 ? "\u7b49\u6162\u6e90 " + pending + " \u270e" : "\u7b49\u5f85\u8fd4\u56de " + pending + " \u270e";
             secondLine = "\u7ed3\u679c " + results + " \u00b7 \u5b8c\u6210 " + finished + "/" + total;
         } else {
-            firstLine = "\u641c\u6e90 " + started + "/" + total;
+            firstLine = "\u641c\u6e90 " + started + "/" + total + " \u270e";
             secondLine = "\u7ed3\u679c " + results + " \u00b7 \u5f85 " + pending;
         }
         setSearchStatusText(firstLine, secondLine);
@@ -1050,6 +1093,7 @@ public class FastSearchActivity extends BaseActivity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (isActivityGone()) return;
                             updateSearchStatus();
                             finishSearchIfDone();
                         }
@@ -1068,14 +1112,16 @@ public class FastSearchActivity extends BaseActivity {
         super.onDestroy();
         cancel();
         try {
-            if (searchExecutorService != null) {
-                searchExecutorService.shutdownNow();
-                searchExecutorService = null;
+            ExecutorService exec = searchExecutorService;
+            searchExecutorService = null;
+            if (exec != null) {
+                exec.shutdownNow();
                 JsLoader.stopAll();
             }
-            if (searchTimeoutExecutor != null) {
-                searchTimeoutExecutor.shutdownNow();
-                searchTimeoutExecutor = null;
+            ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+            searchTimeoutExecutor = null;
+            if (timeoutExec != null) {
+                timeoutExec.shutdownNow();
             }
         } catch (Throwable th) {
             th.printStackTrace();

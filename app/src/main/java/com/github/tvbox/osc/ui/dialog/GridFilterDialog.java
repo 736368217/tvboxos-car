@@ -7,6 +7,7 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -23,9 +24,13 @@ import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+import java.util.List;
 
 public class GridFilterDialog extends BaseDialog {
     public LinearLayout filterRoot;
+    private View filterPanel;
+    private Runnable onResetListener;
+    private final List<GridFilterKVAdapter> internalAdapters = new ArrayList<>();
 
     public GridFilterDialog(@NonNull @NotNull Context context) {
         super(context);
@@ -33,8 +38,25 @@ public class GridFilterDialog extends BaseDialog {
         setCancelable(true);
         setContentView(R.layout.dialog_grid_filter);
         filterRoot = findViewById(R.id.filterRoot);
+        filterPanel = findViewById(R.id.filterPanel);
+        View btnDone = findViewById(R.id.btnFilterDone);
+        if (btnDone != null) {
+            btnDone.setOnClickListener(v -> dismiss());
+        }
+        View btnReset = findViewById(R.id.btnFilterReset);
+        if (btnReset != null) {
+            btnReset.setOnClickListener(v -> {
+                if (onResetListener != null) {
+                    onResetListener.run();
+                }
+            });
+        }
 
         bindOutsideTouchDismiss();
+    }
+
+    public void setOnResetListener(Runnable listener) {
+        this.onResetListener = listener;
     }
 
     public interface Callback {
@@ -53,48 +75,47 @@ public class GridFilterDialog extends BaseDialog {
     }
 
     public void setData(MovieSort.SortData sortData) {
+        filterRoot.removeAllViews();
+        internalAdapters.clear();
         ArrayList<MovieSort.SortFilter> filters = sortData.filters;
         for (MovieSort.SortFilter filter : filters) {
-            View line = LayoutInflater.from(getContext()).inflate(R.layout.item_grid_filter, null);
+            View line = LayoutInflater.from(getContext()).inflate(R.layout.item_grid_filter, filterRoot, false);
             ((TextView) line.findViewById(R.id.filterName)).setText(filter.name);
             TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);
             gridView.setHasFixedSize(true);
             gridView.setLayoutManager(new V7LinearLayoutManager(getContext(), 0, false));
             GridFilterKVAdapter filterKVAdapter = new GridFilterKVAdapter();
             gridView.setAdapter(filterKVAdapter);
-            String key = filter.key;
+            final String key = filter.key;
             ArrayList<String> values = new ArrayList<>(filter.values.keySet());
             ArrayList<String> keys = new ArrayList<>(filter.values.values());
+            filterKVAdapter.setOptions(values, keys, sortData.filterSelect.get(key));
             filterKVAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
-                View pre = null;
-
                 @Override
                 public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                     selectChange = true;
                     String filterSelect = sortData.filterSelect.get(key);
-                    if (filterSelect == null || !filterSelect.equals(keys.get(position))) {
-                        sortData.filterSelect.put(key, keys.get(position));
-                        if (pre != null) {
-                            TextView val = pre.findViewById(R.id.filterValue);
-                            val.getPaint().setFakeBoldText(false);
-                            val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
-                        }
-                        TextView val = view.findViewById(R.id.filterValue);
-                        val.getPaint().setFakeBoldText(true);
-                        val.setTextColor(getContext().getResources().getColor(R.color.color_02F8E1));
-                        pre = view;
+                    String newKey = filterKVAdapter.getKeyAt(position);
+                    if (newKey == null) return;
+                    if (filterSelect == null || !filterSelect.equals(newKey)) {
+                        sortData.filterSelect.put(key, newKey);
+                        filterKVAdapter.setSelectedKey(newKey);
                     } else {
                         sortData.filterSelect.remove(key);
-                        TextView val = pre.findViewById(R.id.filterValue);
-                        val.getPaint().setFakeBoldText(false);
-                        val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
-                        pre = null;
+                        filterKVAdapter.setSelectedKey(null);
                     }
                 }
             });
-            filterKVAdapter.setNewData(values);
+            internalAdapters.add(filterKVAdapter);
             filterRoot.addView(line);
         }
+        setOnResetListener(() -> {
+            selectChange = true;
+            sortData.filterSelect.clear();
+            for (GridFilterKVAdapter a : internalAdapters) {
+                a.setSelectedKey(null);
+            }
+        });
     }
 
     private boolean selectChange = false;
@@ -102,14 +123,17 @@ public class GridFilterDialog extends BaseDialog {
     public void show() {
         selectChange = false;
         super.show();
-        WindowManager.LayoutParams layoutParams = getWindow().getAttributes();
-        layoutParams.gravity = Gravity.BOTTOM;
-        layoutParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
-        layoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT;
-        layoutParams.dimAmount = 0f;
-        getWindow().getDecorView().setPadding(0, 0, 0, 0);
-        getWindow().setAttributes(layoutParams);
-//        requestFirstFilterFocus();
+        Window window = getWindow();
+        if (window != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams layoutParams = window.getAttributes();
+            layoutParams.gravity = Gravity.BOTTOM;
+            layoutParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            layoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            layoutParams.dimAmount = 0.5f;
+            window.getDecorView().setPadding(0, 0, 0, 0);
+            window.setAttributes(layoutParams);
+        }
     }
 
     private void bindOutsideTouchDismiss() {
@@ -132,10 +156,11 @@ public class GridFilterDialog extends BaseDialog {
     }
 
     private boolean isTouchInsideFilter(MotionEvent event) {
-        return event.getX() >= filterRoot.getLeft()
-                && event.getX() <= filterRoot.getRight()
-                && event.getY() >= filterRoot.getTop()
-                && event.getY() <= filterRoot.getBottom();
+        View target = filterPanel != null ? filterPanel : filterRoot;
+        return event.getX() >= target.getLeft()
+                && event.getX() <= target.getRight()
+                && event.getY() >= target.getTop()
+                && event.getY() <= target.getBottom();
     }
 
     private void requestFirstFilterFocus() {

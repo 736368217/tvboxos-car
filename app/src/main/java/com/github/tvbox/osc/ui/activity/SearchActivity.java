@@ -7,7 +7,9 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -38,6 +40,7 @@ import com.github.tvbox.osc.ui.adapter.PinyinAdapter;
 import com.github.tvbox.osc.ui.adapter.SearchAdapter;
 import com.github.tvbox.osc.ui.dialog.RemoteDialog;
 import com.github.tvbox.osc.ui.dialog.SearchCheckboxDialog;
+import com.github.tvbox.osc.ui.dialog.TipDialog;
 import com.github.tvbox.osc.ui.tv.widget.SearchKeyboard;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -82,6 +85,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @description:
  */
 public class SearchActivity extends BaseActivity {
+    public static final String EXTRA_EDIT_TITLE = "editTitle";
+    private static final String TAG_SEARCH_REC = "search_rec";
+    private static final String TAG_SEARCH_HOT = "search_hot";
     private static final String HOT_SEARCH_URL = "https://movie.douban.com/j/search_subjects?type=tv&tag=%E7%83%AD%E9%97%A8&sort=recommend&page_limit=20&page_start=0";
     private static final int SEARCH_THREAD_COUNT = 6;
     private static final int SEARCH_MAX_THREAD_COUNT = Build.VERSION.SDK_INT >= 35 ? 24 : Build.VERSION.SDK_INT >= 30 ? 18 : 12;
@@ -106,10 +112,13 @@ public class SearchActivity extends BaseActivity {
     private GridLayout historyWordGrid;
     SourceViewModel sourceViewModel;
     private RemoteDialog remoteDialog;
+    private TipDialog mClearHistoryDialog;
     private EditText etSearch;
+    private TextView btnClearInput;
+    private TextView tvKeyboardToggle;
     private TextView tvSearch;
     private TextView tvClear;
-    private ImageView tvHistoryClear;
+    private TextView tvHistoryClear;
     private SearchKeyboard keyboard;
     private SearchAdapter searchAdapter;
     private PinyinAdapter wordAdapter;
@@ -157,13 +166,36 @@ public class SearchActivity extends BaseActivity {
         }
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyEditTitleFromIntent(intent);
+    }
+
+    private void applyEditTitleFromIntent(Intent intent) {
+        if (intent == null || etSearch == null) return;
+        if (intent.hasExtra(EXTRA_EDIT_TITLE)) {
+            String editTitle = intent.getStringExtra(EXTRA_EDIT_TITLE);
+            if (editTitle != null) {
+                etSearch.setText(editTitle);
+                etSearch.setSelection(editTitle.length());
+            }
+            requestSearchFocusWhenReady();
+        }
+    }
+
+    private boolean isActivityGone() {
+        return isFinishing() || isDestroyed();
+    }
+
     private void requestSearchFocusWhenReady() {
-        final View focusView = hasKeyBoard || isSearchBack ? tvSearch : etSearch;
+        final View focusView = etSearch != null ? etSearch : tvSearch;
         if (focusView == null) return;
         focusView.post(new Runnable() {
             @Override
             public void run() {
-                if (isFinishing()) return;
+                if (isActivityGone()) return;
                 focusView.requestFocus();
                 focusView.requestFocusFromTouch();
             }
@@ -175,6 +207,8 @@ public class SearchActivity extends BaseActivity {
         llLayout = findViewById(R.id.llLayout);
         llHistoryWord = findViewById(R.id.llHistoryWord);
         etSearch = findViewById(R.id.etSearch);
+        btnClearInput = findViewById(R.id.btnClearInput);
+        tvKeyboardToggle = findViewById(R.id.tvKeyboardToggle);
         tvSearch = findViewById(R.id.tvSearch);
         tvSearchCheckboxBtn = findViewById(R.id.tvSearchCheckboxBtn);
         tvClear = findViewById(R.id.tvClear);
@@ -183,6 +217,42 @@ public class SearchActivity extends BaseActivity {
         mGridViewWord = findViewById(R.id.mGridViewWord);
         historyWordGrid = findViewById(R.id.historyWordGrid);
         tvHistoryClear = findViewById(R.id.tvHistoryClear);
+        if (btnClearInput != null) {
+            btnClearInput.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                etSearch.setText("");
+                etSearch.requestFocus();
+                etSearch.requestFocusFromTouch();
+            });
+        }
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (btnClearInput != null) {
+                    btnClearInput.setVisibility(TextUtils.isEmpty(s) ? View.GONE : View.VISIBLE);
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+        if (tvKeyboardToggle != null) {
+            tvKeyboardToggle.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                boolean show = keyboard.getVisibility() != View.VISIBLE;
+                keyboard.setVisibility(show ? View.VISIBLE : View.GONE);
+                tvKeyboardToggle.setText(show ? "收起键盘 ▴" : "字母键盘 ▾");
+                tvKeyboardToggle.setSelected(show);
+                if (show) {
+                    hiddenImm();
+                }
+            });
+        }
         mGridViewWord.setHasFixedSize(true);
         wordAdapter = new PinyinAdapter();
         hotWordAdapter = new PinyinAdapter();
@@ -248,9 +318,40 @@ public class SearchActivity extends BaseActivity {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                HistoryHelper.clearSearchHistory();
-                refreshSearchHistoryWords();
-                Toast.makeText(mContext, "已清空搜索历史", Toast.LENGTH_SHORT).show();
+                ArrayList<String> history = Hawk.get(HawkConfig.SEARCH_HISTORY, new ArrayList<String>());
+                if (history.isEmpty()) {
+                    Toast.makeText(mContext, "暂无搜索历史", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (mClearHistoryDialog != null && mClearHistoryDialog.isShowing()) {
+                    mClearHistoryDialog.dismiss();
+                }
+                mClearHistoryDialog = new TipDialog(SearchActivity.this, "确定清空所有搜索历史吗？", "清空", "取消", new TipDialog.OnListener() {
+                    @Override
+                    public void left() {
+                        if (mClearHistoryDialog != null && mClearHistoryDialog.isShowing()) {
+                            mClearHistoryDialog.dismiss();
+                        }
+                        HistoryHelper.clearSearchHistory();
+                        refreshSearchHistoryWords();
+                        Toast.makeText(mContext, "已清空搜索历史", Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public void right() {
+                        if (mClearHistoryDialog != null && mClearHistoryDialog.isShowing()) {
+                            mClearHistoryDialog.dismiss();
+                        }
+                    }
+
+                    @Override
+                    public void cancel() {
+                        if (mClearHistoryDialog != null && mClearHistoryDialog.isShowing()) {
+                            mClearHistoryDialog.dismiss();
+                        }
+                    }
+                });
+                mClearHistoryDialog.show();
             }
         });
         tvSearch.setOnClickListener(new View.OnClickListener() {
@@ -276,8 +377,23 @@ public class SearchActivity extends BaseActivity {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                initData();
+                cancel();
+                pauseSearchTasks();
+                searchPaused = false;
+                searchTitle = "";
                 etSearch.setText("");
+                folderLoading = false;
+                folderHistory.clear();
+                detailFallbackSearchResults.clear();
+                if (searchAdapter != null) {
+                    searchAdapter.setNewData(new ArrayList<>());
+                }
+                if (!aggregateSearchMode) {
+                    showSuccess();
+                    mGridView.setVisibility(View.INVISIBLE);
+                }
+                etSearch.requestFocus();
+                etSearch.requestFocusFromTouch();
             }
         });
 
@@ -437,7 +553,7 @@ public class SearchActivity extends BaseActivity {
             }
             setNormalWordTitle();
             wordsSwitch.setFocusable(true);
-            wordsSwitch.setBackgroundResource(R.drawable.shape_user_focus);
+            wordsSwitch.setBackgroundResource(R.drawable.button_danmu_setting);
             mGridViewWord.setLayoutManager(new V7LinearLayoutManager(this.mContext, 1, false));
             mGridViewWord.setAdapter(wordAdapter);
         }
@@ -455,7 +571,7 @@ public class SearchActivity extends BaseActivity {
         historyWordGrid.post(new Runnable() {
             @Override
             public void run() {
-                if (!aggregateSearchMode) return;
+                if (isActivityGone() || !aggregateSearchMode) return;
                 ArrayList<String> history = Hawk.get(HawkConfig.SEARCH_HISTORY, new ArrayList<String>());
                 historyWordGrid.removeAllViews();
                 TextView historyEmpty = findViewById(R.id.tvHistoryEmpty);
@@ -569,19 +685,24 @@ public class SearchActivity extends BaseActivity {
      * 拼音联想
      */
     private void loadRec(String key) {
-        OkGo.get("https://tv.aiseet.atianqi.com/i-tvbin/qtv_video/search/get_search_smart_box")
+        OkGo.getInstance().cancelTag(TAG_SEARCH_REC);
+        OkGo.<String>get("https://tv.aiseet.atianqi.com/i-tvbin/qtv_video/search/get_search_smart_box")
+                .tag(TAG_SEARCH_REC)
                 .params("format", "json")
                 .params("page_num", 0)
                 .params("page_size", 20)
                 .params("key", key)
-                .execute(new AbsCallback() {
+                .execute(new AbsCallback<String>() {
                     @Override
-                    public void onSuccess(Response response) {
+                    public void onSuccess(Response<String> response) {
+                        if (isActivityGone()) return;
                         try {
-                            ArrayList hots = new ArrayList<>();
-                            String result = (String) response.body();
+                            String result = response != null ? response.body() : null;
+                            if (TextUtils.isEmpty(result)) return;
+                            ArrayList<String> hots = new ArrayList<>();
                             Gson gson = new Gson();
                             JsonElement json = gson.fromJson(result, JsonElement.class);
+                            if (json == null || !json.isJsonObject()) return;
                             JsonArray groupDataArr = json.getAsJsonObject()
                                     .get("data").getAsJsonObject()
                                     .get("search_data").getAsJsonObject()
@@ -595,6 +716,7 @@ public class SearchActivity extends BaseActivity {
                                         .get("keyword_txt").getAsString();
                                 hots.add(keywordTxt.trim());
                             }
+                            if (isActivityGone()) return;
                             wordsSwitch.setText("猜你 想搜");
                             setHotWordsData(hots);
                             mGridViewWord.smoothScrollToPosition(0);
@@ -605,7 +727,7 @@ public class SearchActivity extends BaseActivity {
 
                     @Override
                     public String convertResponse(okhttp3.Response response) throws Throwable {
-                        return response.body().string();
+                        return response.body() != null ? response.body().string() : "";
                     }
                 });
     }
@@ -642,7 +764,9 @@ public class SearchActivity extends BaseActivity {
         initCheckedSourcesForSearch();
         applySearchWordMode();
         Intent intent = getIntent();
-        if (intent != null && intent.hasExtra("title")) {
+        if (intent != null && intent.hasExtra(EXTRA_EDIT_TITLE)) {
+            applyEditTitleFromIntent(intent);
+        } else if (intent != null && intent.hasExtra("title")) {
             String title = intent.getStringExtra("title");
             showLoading();
             if(Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)){
@@ -669,16 +793,30 @@ public class SearchActivity extends BaseActivity {
         hotWordsRequested = true;
         // 加载热词
         OkGo.<String>get(HOT_SEARCH_URL)
-//        OkGo.<String>get("https://api.web.360kan.com/v1/rank")
-//                .params("cat", "1")
+                .tag(TAG_SEARCH_HOT)
                 .headers("User-Agent", "Mozilla/5.0")
                 .execute(new AbsCallback<String>() {
                     @Override
                     public void onSuccess(Response<String> response) {
+                        if (isActivityGone()) {
+                            hotWordsRequested = false;
+                            return;
+                        }
                         try {
+                            String body = response != null ? response.body() : null;
+                            if (TextUtils.isEmpty(body)) {
+                                hotWordsRequested = false;
+                                useDefaultHotWords();
+                                return;
+                            }
                             ArrayList<String> data = new ArrayList<String>();
-                            JsonArray itemList = JsonParser.parseString(response.body()).getAsJsonObject().get("subjects").getAsJsonArray();
-//                            JsonArray itemList = JsonParser.parseString(response.body()).getAsJsonObject().get("data").getAsJsonArray();
+                            JsonElement parsed = JsonParser.parseString(body);
+                            if (parsed == null || !parsed.isJsonObject() || !parsed.getAsJsonObject().has("subjects")) {
+                                hotWordsRequested = false;
+                                useDefaultHotWords();
+                                return;
+                            }
+                            JsonArray itemList = parsed.getAsJsonObject().get("subjects").getAsJsonArray();
                             for (JsonElement ele : itemList) {
                                 JsonObject obj = (JsonObject) ele;
                                 if (obj.has("title")) {
@@ -686,25 +824,32 @@ public class SearchActivity extends BaseActivity {
                                 }
                             }
                             if (data.isEmpty()) {
+                                hotWordsRequested = false;
                                 useDefaultHotWords();
                                 return;
                             }
                             cacheHotWords(data);
                         } catch (Throwable th) {
                             th.printStackTrace();
-                            useDefaultHotWords();
+                            hotWordsRequested = false;
+                            if (!isActivityGone()) {
+                                useDefaultHotWords();
+                            }
                         }
                     }
 
                     @Override
                     public void onError(Response<String> response) {
                         super.onError(response);
-                        useDefaultHotWords();
+                        hotWordsRequested = false;
+                        if (!isActivityGone()) {
+                            useDefaultHotWords();
+                        }
                     }
 
                     @Override
                     public String convertResponse(okhttp3.Response response) throws Throwable {
-                        return response.body().string();
+                        return response.body() != null ? response.body().string() : "";
                     }
                 });
 
@@ -763,8 +908,8 @@ public class SearchActivity extends BaseActivity {
         searchResult();
     }
 
-    private ExecutorService searchExecutorService = null;
-    private ScheduledExecutorService searchTimeoutExecutor = null;
+    private volatile ExecutorService searchExecutorService = null;
+    private volatile ScheduledExecutorService searchTimeoutExecutor = null;
     private AtomicInteger allRunCount = new AtomicInteger(0);
     private final Set<String> pendingSearchKeys = Collections.synchronizedSet(new HashSet<String>());
     private final List<SearchTask> waitingSearchTasks = Collections.synchronizedList(new ArrayList<SearchTask>());
@@ -888,42 +1033,52 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void scheduleSearchAdvance(final String sourceKey, final String searchToken) {
-        if (searchTimeoutExecutor == null) return;
-        searchTimeoutExecutor.schedule(new Runnable() {
-            @Override
-            public void run() {
-                if (!isCurrentSearchToken(searchToken)) return;
-                if (isSearchPending(sourceKey, searchToken) && releaseSearchSlot(sourceKey, searchToken)) {
-                    startNextSearchTask(searchToken);
+        ScheduledExecutorService executor = searchTimeoutExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        try {
+            executor.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isCurrentSearchToken(searchToken)) return;
+                    if (isSearchPending(sourceKey, searchToken) && releaseSearchSlot(sourceKey, searchToken)) {
+                        startNextSearchTask(searchToken);
+                    }
                 }
-            }
-        }, SEARCH_NEXT_BATCH_SECONDS, TimeUnit.SECONDS);
+            }, SEARCH_NEXT_BATCH_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private void scheduleSearchTimeout(final String sourceKey, final String searchToken) {
-        if (searchTimeoutExecutor == null) return;
-        searchTimeoutExecutor.schedule(new Runnable() {
-            @Override
-            public void run() {
-                if (!isCurrentSearchToken(searchToken)) return;
-                if (markSearchFinished(sourceKey, searchToken)) {
-                    releaseSearchSlotAndStartNext(sourceKey, searchToken);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            finishSearchIfDone();
-                        }
-                    });
+        ScheduledExecutorService executor = searchTimeoutExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        try {
+            executor.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isCurrentSearchToken(searchToken)) return;
+                    if (markSearchFinished(sourceKey, searchToken)) {
+                        releaseSearchSlotAndStartNext(sourceKey, searchToken);
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (isActivityGone()) return;
+                                finishSearchIfDone();
+                            }
+                        });
+                    }
                 }
-            }
-        }, SEARCH_SITE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            }, SEARCH_SITE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private boolean submitSearchTask(SearchTask task) {
         if (!isSearchPending(task.sourceKey, task.searchToken)) return false;
-        if (searchExecutorService == null || searchExecutorService.isShutdown()) return false;
+        ExecutorService executor = searchExecutorService;
+        if (executor == null || executor.isShutdown()) return false;
         try {
-            searchExecutorService.execute(task);
+            executor.execute(task);
         } catch (RejectedExecutionException e) {
             return false;
         }
@@ -1001,14 +1156,16 @@ public class SearchActivity extends BaseActivity {
 
     private void pauseSearchTasks() {
         try {
-            if (searchExecutorService != null) {
-                searchExecutorService.shutdownNow();
-                searchExecutorService = null;
+            ExecutorService exec = searchExecutorService;
+            searchExecutorService = null;
+            if (exec != null) {
+                exec.shutdownNow();
                 JsLoader.stopAll();
             }
-            if (searchTimeoutExecutor != null) {
-                searchTimeoutExecutor.shutdownNow();
-                searchTimeoutExecutor = null;
+            ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+            searchTimeoutExecutor = null;
+            if (timeoutExec != null) {
+                timeoutExec.shutdownNow();
             }
             searchPaused = allRunCount.get() > 0;
             if (searchPaused) {
@@ -1069,13 +1226,19 @@ public class SearchActivity extends BaseActivity {
     private void finishSearchIfDone() {
         if (allRunCount.get() > 0) return;
         searchPaused = false;
-        if (searchAdapter.getData().size() <= 0) {
+        if (!isActivityGone() && searchAdapter != null && searchAdapter.getData().size() <= 0) {
             showEmpty();
         }
         cancel();
-        if (searchTimeoutExecutor != null) {
-            searchTimeoutExecutor.shutdownNow();
-            searchTimeoutExecutor = null;
+        ExecutorService exec = searchExecutorService;
+        searchExecutorService = null;
+        if (exec != null) {
+            exec.shutdownNow();
+        }
+        ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+        searchTimeoutExecutor = null;
+        if (timeoutExec != null) {
+            timeoutExec.shutdownNow();
         }
     }
 
@@ -1101,6 +1264,7 @@ public class SearchActivity extends BaseActivity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (isActivityGone()) return;
                             finishSearchIfDone();
                         }
                     });
@@ -1118,15 +1282,31 @@ public class SearchActivity extends BaseActivity {
     protected void onDestroy() {
         super.onDestroy();
         cancel();
+        OkGo.getInstance().cancelTag(TAG_SEARCH_REC);
+        OkGo.getInstance().cancelTag(TAG_SEARCH_HOT);
+        if (mClearHistoryDialog != null && mClearHistoryDialog.isShowing()) {
+            mClearHistoryDialog.dismiss();
+            mClearHistoryDialog = null;
+        }
+        if (mSearchCheckboxDialog != null && mSearchCheckboxDialog.isShowing()) {
+            mSearchCheckboxDialog.dismiss();
+            mSearchCheckboxDialog = null;
+        }
+        if (remoteDialog != null && remoteDialog.isShowing()) {
+            remoteDialog.dismiss();
+            remoteDialog = null;
+        }
         try {
-            if (searchExecutorService != null) {
-                searchExecutorService.shutdownNow();
-                searchExecutorService = null;
+            ExecutorService exec = searchExecutorService;
+            searchExecutorService = null;
+            if (exec != null) {
+                exec.shutdownNow();
                 JsLoader.stopAll();
             }
-            if (searchTimeoutExecutor != null) {
-                searchTimeoutExecutor.shutdownNow();
-                searchTimeoutExecutor = null;
+            ScheduledExecutorService timeoutExec = searchTimeoutExecutor;
+            searchTimeoutExecutor = null;
+            if (timeoutExec != null) {
+                timeoutExec.shutdownNow();
             }
         } catch (Throwable th) {
             th.printStackTrace();

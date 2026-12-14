@@ -2,15 +2,15 @@ package com.github.tvbox.osc.ui.activity;
 
 import android.os.Bundle;
 import android.view.View;
-import android.view.animation.BounceInterpolator;
-import android.widget.ImageView;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.TextView;
+
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseActivity;
-import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.RoomDataManger;
@@ -29,6 +29,9 @@ import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * @author pj567
@@ -36,12 +39,22 @@ import java.util.List;
  * @description:
  */
 public class HistoryActivity extends BaseActivity {
-    private ImageView tvDelete;
-    private ImageView tvClear;
+    private static final ExecutorService HISTORY_IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "history-db-io");
+        t.setDaemon(true);
+        return t;
+    });
+    private TextView tvDelete;
+    private TextView tvClear;
     private TextView tvDelTip;
+    private TextView tvEmpty;
     private TvRecyclerView mGridView;
+    private HistoryAdapter mHistoryAdapter;
+    /** Kept solely for ConfirmClearDialog compatibility; cleared in onDestroy() to prevent leaks. */
     public static HistoryAdapter historyAdapter;
     private boolean delMode = false;
+    private boolean skipFirstResumeLoad = false;
+    private final AtomicInteger loadSeq = new AtomicInteger(0);
 
     @Override
     protected int getLayoutResID() {
@@ -55,15 +68,34 @@ public class HistoryActivity extends BaseActivity {
 
     @Override
     protected void init() {
+        HawkConfig.hotVodDelete = false;
         initView();
+        skipFirstResumeLoad = true;
         initData();
     }
 
     private void toggleDelMode() {
-    	HawkConfig.hotVodDelete = !HawkConfig.hotVodDelete;
-        historyAdapter.notifyDataSetChanged();
         delMode = !delMode;
-        tvDelTip.setVisibility(delMode ? View.VISIBLE : View.GONE);        
+        HawkConfig.hotVodDelete = delMode;
+        if (mHistoryAdapter != null) {
+            mHistoryAdapter.notifyDataSetChanged();
+        }
+        if (tvDelete != null) {
+            tvDelete.setText(delMode ? "完成" : "管理");
+            tvDelete.setSelected(delMode);
+        }
+        if (tvDelTip != null) {
+            tvDelTip.setVisibility(delMode ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void updateEmptyState() {
+        if (tvEmpty == null || mHistoryAdapter == null) return;
+        boolean empty = mHistoryAdapter.getData().isEmpty();
+        tvEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
+        if (empty && delMode) {
+            toggleDelMode();
+        }
     }
 
     private void initView() {
@@ -71,20 +103,35 @@ public class HistoryActivity extends BaseActivity {
         tvDelete = findViewById(R.id.tvDelete);
         tvClear = findViewById(R.id.tvClear);
         tvDelTip = findViewById(R.id.tvDelTip);
+        tvEmpty = findViewById(R.id.tvEmpty);
         mGridView = findViewById(R.id.mGridView);
         mGridView.setHasFixedSize(true);
         mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, isBaseOnWidth() ? 5 : 6));
-        historyAdapter = new HistoryAdapter();
-        mGridView.setAdapter(historyAdapter);
+        mHistoryAdapter = new HistoryAdapter();
+        historyAdapter = mHistoryAdapter;
+        mHistoryAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
+            @Override
+            public void onChanged() {
+                updateEmptyState();
+            }
+
+            @Override
+            public void onItemRangeRemoved(int positionStart, int itemCount) {
+                updateEmptyState();
+            }
+        });
+        mGridView.setAdapter(mHistoryAdapter);
         tvDelete.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                FastClickCheckUtil.check(v);
                 toggleDelMode();
             }
         });
         tvClear.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                FastClickCheckUtil.check(v);
                 ConfirmClearDialog dialog = new ConfirmClearDialog(mContext, "History");
                 dialog.show();
             }
@@ -103,12 +150,16 @@ public class HistoryActivity extends BaseActivity {
         mGridView.setOnItemListener(new TvRecyclerView.OnItemListener() {
             @Override
             public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
+                }
             }
 
             @Override
             public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.05f).scaleY(1.05f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
+                }
             }
 
             @Override
@@ -116,31 +167,32 @@ public class HistoryActivity extends BaseActivity {
 
             }
         });
-        historyAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
+        mHistoryAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 FastClickCheckUtil.check(view);
-                if (position == -1) return;
-                VodInfo vodInfo = historyAdapter.getData().get(position);
+                if (position < 0 || position >= mHistoryAdapter.getData().size()) return;
+                VodInfo vodInfo = mHistoryAdapter.getData().get(position);
 
                 if (vodInfo != null) {
                     if (delMode) {
-                        historyAdapter.remove(position);
-                        RoomDataManger.deleteVodRecord(vodInfo.sourceKey, vodInfo);
+                        mHistoryAdapter.remove(position);
+                        updateEmptyState();
+                        HISTORY_IO_EXECUTOR.execute(() -> RoomDataManger.deleteVodRecord(vodInfo.sourceKey, vodInfo));
                     } else {
                         Bundle bundle = new Bundle();
                         bundle.putString("id", vodInfo.id);
                         bundle.putString("sourceKey", vodInfo.sourceKey);
                         SourceBean sourceBean = ApiConfig.get().getSource(vodInfo.sourceKey);
-                        if(sourceBean!=null){
+                        if (sourceBean != null) {
                             bundle.putString("title", vodInfo.name);
                             bundle.putString("picture", vodInfo.pic);
                             jumpActivity(DetailActivity.class, bundle);
-                        }else {
+                        } else {
                             bundle.putString("title", vodInfo.name);
-                            if(Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)){
+                            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                                 jumpActivity(FastSearchActivity.class, bundle);
-                            }else {
+                            } else {
                                 jumpActivity(SearchActivity.class, bundle);
                             }
                         }
@@ -148,10 +200,11 @@ public class HistoryActivity extends BaseActivity {
                 }
             }
         });
-        historyAdapter.setOnItemLongClickListener(new BaseQuickAdapter.OnItemLongClickListener() {
+        mHistoryAdapter.setOnItemLongClickListener(new BaseQuickAdapter.OnItemLongClickListener() {
             @Override
             public boolean onItemLongClick(BaseQuickAdapter adapter, View view, int position) {
-                VodInfo vodInfo = historyAdapter.getData().get(position);
+                if (position < 0 || position >= mHistoryAdapter.getData().size()) return true;
+                VodInfo vodInfo = mHistoryAdapter.getData().get(position);
                 if (vodInfo != null) {
                     Bundle bundle = new Bundle();
                     bundle.putString("title", vodInfo.name);
@@ -167,18 +220,29 @@ public class HistoryActivity extends BaseActivity {
     }
 
     private void initData() {
-        List<VodInfo> allVodRecord = RoomDataManger.getAllVodRecord(100);
-        List<VodInfo> vodInfoList = new ArrayList<>();
-        for (VodInfo vodInfo : allVodRecord) {
-            if (vodInfo.playNote != null && !vodInfo.playNote.isEmpty())vodInfo.note = "上次看到" + vodInfo.playNote;
-            vodInfoList.add(vodInfo);
-        }
-        historyAdapter.setNewData(vodInfoList);
-        // r68：点进历史记录时，对「之前没封面的旧记录」重新向站源取一次详情/搜索，
-        // 拿到 pic 就写回数据库并落盘；成功后通过 RefreshEvent 自动刷新本页。
-        com.github.tvbox.osc.cache.HistoryCoverRepair.repairMissing(this, vodInfoList);
+        final int seq = loadSeq.incrementAndGet();
+        HISTORY_IO_EXECUTOR.execute(() -> {
+            List<VodInfo> allVodRecord = RoomDataManger.getAllVodRecord(100);
+            List<VodInfo> vodInfoList = new ArrayList<>();
+            if (allVodRecord != null) {
+                for (VodInfo vodInfo : allVodRecord) {
+                    if (vodInfo.playNote != null && !vodInfo.playNote.isEmpty()) {
+                        vodInfo.note = "上次看到" + vodInfo.playNote;
+                    }
+                    vodInfoList.add(vodInfo);
+                }
+            }
+            if (isFinishing() || isDestroyed() || seq != loadSeq.get()) return;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || seq != loadSeq.get() || mHistoryAdapter == null) return;
+                mHistoryAdapter.setNewData(vodInfoList);
+                updateEmptyState();
+                // r68：点进历史记录时，对「之前没封面的旧记录」重新向站源取一次详情/搜索，
+                // 拿到 pic 就写回数据库并落盘；成功后通过 RefreshEvent 自动刷新本页。
+                com.github.tvbox.osc.cache.HistoryCoverRepair.repairMissing(HistoryActivity.this, vodInfoList);
+            });
+        });
     }
-
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
@@ -186,17 +250,29 @@ public class HistoryActivity extends BaseActivity {
             initData();
         }
     }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (skipFirstResumeLoad) {
+            skipFirstResumeLoad = false;
+            return;
+        }
         // 从详情页返回、桌面切回都重新读一次历史：新封面写库后立即生效。
         initData();
     }
 
     @Override
     protected void onDestroy() {
+        HawkConfig.hotVodDelete = false;
+        loadSeq.incrementAndGet();
+        if (historyAdapter == mHistoryAdapter) {
+            historyAdapter = null;
+        }
         super.onDestroy();
-        EventBus.getDefault().unregister(this);
+        if (EventBus.getDefault().isRegistered(this)) {
+            EventBus.getDefault().unregister(this);
+        }
     }
 
     @Override

@@ -46,7 +46,7 @@ public class GridAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
                     int imageWidth = AutoSizeUtils.mm2px(mContext, 240);
                     int imageHeight = AutoSizeUtils.mm2px(mContext, 336);
                     if (style != null) {
-                        ImgUtil.load(pic, ivThumb, roundingRadius, imageWidth, imageHeight, item.name, ImageView.ScaleType.FIT_XY);
+                        ImgUtil.load(pic, ivThumb, roundingRadius, imageWidth, imageHeight, item.name, ImageView.ScaleType.CENTER_CROP);
                     } else {
                         ImgUtil.load(pic, ivThumb, roundingRadius, imageWidth, imageHeight, item.name);
                     }
@@ -68,11 +68,13 @@ public class GridAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
         tvLang.setVisibility(View.GONE);
         TextView tvArea = helper.getView(R.id.tvArea);
         tvArea.setVisibility(View.GONE);
+        TextView tvNote = helper.getView(R.id.tvNote);
         if (TextUtils.isEmpty(item.note)) {
-            helper.setVisible(R.id.tvNote, false);
+            tvNote.setText("");
+            tvNote.setVisibility(View.GONE);
         } else {
-            helper.setVisible(R.id.tvNote, true);
-            helper.setText(R.id.tvNote, item.note);
+            tvNote.setText(item.note);
+            tvNote.setVisibility(View.VISIBLE);
         }
         helper.setText(R.id.tvName, item.name);
         helper.setText(R.id.tvActor, item.actor);
@@ -92,7 +94,7 @@ public class GridAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
                 int imageWidth = AutoSizeUtils.mm2px(mContext, newWidth);
                 int imageHeight = AutoSizeUtils.mm2px(mContext, newHeight);
                 if (style != null) {
-                    ImgUtil.load(pic, ivThumb, roundingRadius, imageWidth, imageHeight, item.name, ImageView.ScaleType.FIT_XY);
+                    ImgUtil.load(pic, ivThumb, roundingRadius, imageWidth, imageHeight, item.name, ImageView.ScaleType.CENTER_CROP);
                 } else {
                     ImgUtil.load(pic, ivThumb, roundingRadius, imageWidth, imageHeight, item.name);
                 }

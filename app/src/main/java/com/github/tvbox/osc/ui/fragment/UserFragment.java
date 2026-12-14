@@ -4,7 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
-import android.view.animation.BounceInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
@@ -57,6 +57,9 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * @author pj567
@@ -64,6 +67,12 @@ import java.util.List;
  * @description:
  */
 public class UserFragment extends BaseLazyFragment implements View.OnClickListener {
+    private static final String TAG_USER_HOT_DOUBAN = "user_hot_douban";
+    private static final ExecutorService HISTORY_IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "user-history-io");
+        t.setDaemon(true);
+        return t;
+    });
     private LinearLayout tvLive;
     private LinearLayout tvSearch;
     private LinearLayout tvSetting;
@@ -71,11 +80,14 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     private LinearLayout tvHistory;
     private LinearLayout tvCollect;
     private LinearLayout tvPush;
-    public static HomeHotVodAdapter homeHotVodAdapter;
+    private HomeHotVodAdapter homeHotVodAdapter;
     private List<Movie.Video> homeSourceRec;
-    public static TvRecyclerView tvHotList;
+    private TvRecyclerView tvHotList;
     private SourceViewModel sourceViewModel;
     private int cardSizeAttempts;
+    private Boolean lastRecGridStyle = null;
+    private int lastRecSpanCount = -1;
+    private final AtomicInteger historyLoadSeq = new AtomicInteger(0);
 
     public static UserFragment newInstance() {
         return new UserFragment();
@@ -90,23 +102,57 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         return this;
     }
 
+    @SuppressLint("NotifyDataSetChanged")
+    public void notifyHotAdapterChanged() {
+        if (homeHotVodAdapter != null) {
+            homeHotVodAdapter.notifyDataSetChanged();
+        }
+    }
+
+    public boolean canScrollHotListUp() {
+        return tvHotList != null && tvHotList.canScrollVertically(-1);
+    }
+
+    public void scrollHotListToTop() {
+        if (tvHotList != null) {
+            tvHotList.scrollToPosition(0);
+        }
+    }
+
+    public void setHotVodData(List<Movie.Video> videos) {
+        if (homeHotVodAdapter != null) {
+            homeHotVodAdapter.setNewData(videos != null ? videos : new ArrayList<>());
+        }
+    }
+
+    private boolean isFragmentUnavailable() {
+        return !isAdded() || getActivity() == null || getActivity().isFinishing() || getActivity().isDestroyed();
+    }
+
     @Override
     protected void onFragmentResume() {
         super.onFragmentResume();
-        if (Hawk.get(HawkConfig.HOME_REC_STYLE, false)) {
-            tvHotList.setVisibility(View.VISIBLE);
-            tvHotList.setHasFixedSize(true);
+        if (tvHotList != null) {
+            boolean isGrid = Hawk.get(HawkConfig.HOME_REC_STYLE, false);
             int spanCount = 5;
-            if(style!=null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1)spanCount=ImgUtil.spanCountByStyle(style,spanCount);
-            tvHotList.setLayoutManager(new V7GridLayoutManager(this.mContext, spanCount));
-            int paddingLeft = -tvHotList.mHorizontalSpacingWithMargins / 2 + getResources().getDimensionPixelSize(R.dimen.vs_6);
-            int paddingTop = getResources().getDimensionPixelSize(R.dimen.vs_20);
-            int paddingRight = -tvHotList.mHorizontalSpacingWithMargins / 2 + getResources().getDimensionPixelSize(R.dimen.vs_6);
-            int paddingBottom = getResources().getDimensionPixelSize(R.dimen.vs_20);
-            tvHotList.setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom);
-        } else {
+            if (isGrid && style != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1) {
+                spanCount = ImgUtil.spanCountByStyle(style, spanCount);
+            }
             tvHotList.setVisibility(View.VISIBLE);
-            tvHotList.setLayoutManager(new V7LinearLayoutManager(this.mContext, V7LinearLayoutManager.HORIZONTAL, false));
+            boolean needLayoutManager = tvHotList.getLayoutManager() == null
+                    || lastRecGridStyle == null
+                    || lastRecGridStyle != isGrid
+                    || (isGrid && lastRecSpanCount != spanCount);
+            if (needLayoutManager) {
+                if (isGrid) {
+                    tvHotList.setHasFixedSize(true);
+                    tvHotList.setLayoutManager(new V7GridLayoutManager(this.mContext, spanCount));
+                } else {
+                    tvHotList.setLayoutManager(new V7LinearLayoutManager(this.mContext, V7LinearLayoutManager.HORIZONTAL, false));
+                }
+                lastRecGridStyle = isGrid;
+                lastRecSpanCount = isGrid ? spanCount : 1;
+            }
             int paddingLeft = -tvHotList.mHorizontalSpacingWithMargins / 2 + getResources().getDimensionPixelSize(R.dimen.vs_6);
             int paddingTop = getResources().getDimensionPixelSize(R.dimen.vs_20);
             int paddingRight = -tvHotList.mHorizontalSpacingWithMargins / 2 + getResources().getDimensionPixelSize(R.dimen.vs_6);
@@ -114,22 +160,38 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
             tvHotList.setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom);
         }
         if (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2) {
-            List<VodInfo> allVodRecord = RoomDataManger.getAllVodRecord(20);
-            List<Movie.Video> vodList = new ArrayList<>();
-            for (VodInfo vodInfo : allVodRecord) {
-                Movie.Video vod = new Movie.Video();
-                vod.id = vodInfo.id;
-                vod.sourceKey = vodInfo.sourceKey;
-                vod.name = vodInfo.name;
-                vod.pic = vodInfo.pic;
-                if (vodInfo.playNote != null && !vodInfo.playNote.isEmpty())
-                    vod.note = "上次看到" + vodInfo.playNote;
-                vodList.add(vod);
-            }
-            homeHotVodAdapter.setNewData(vodList);
+            loadRecentHistoryAsync();
         }
         applyEntryVisibility();
         if (tvHotList != null) tvHotList.post(this::applyHotCardSize);
+    }
+
+    private void loadRecentHistoryAsync() {
+        final int seq = historyLoadSeq.incrementAndGet();
+        HISTORY_IO_EXECUTOR.execute(() -> {
+            List<VodInfo> allVodRecord = RoomDataManger.getAllVodRecord(20);
+            List<Movie.Video> vodList = new ArrayList<>();
+            if (allVodRecord != null) {
+                for (VodInfo vodInfo : allVodRecord) {
+                    Movie.Video vod = new Movie.Video();
+                    vod.id = vodInfo.id;
+                    vod.sourceKey = vodInfo.sourceKey;
+                    vod.name = vodInfo.name;
+                    vod.pic = vodInfo.pic;
+                    if (vodInfo.playNote != null && !vodInfo.playNote.isEmpty()) {
+                        vod.note = "上次看到" + vodInfo.playNote;
+                    }
+                    vodList.add(vod);
+                }
+            }
+            if (isFragmentUnavailable() || seq != historyLoadSeq.get()) return;
+            androidx.fragment.app.FragmentActivity activity = getActivity();
+            if (activity == null) return;
+            activity.runOnUiThread(() -> {
+                if (isFragmentUnavailable() || seq != historyLoadSeq.get() || homeHotVodAdapter == null) return;
+                homeHotVodAdapter.setNewData(vodList);
+            });
+        });
     }
 
     @Override
@@ -141,8 +203,16 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         TvRecyclerView hotList = view.findViewById(R.id.tvHotList);
-        if (hotList != null && hotList.getLayoutManager() == null) {
-            hotList.setLayoutManager(new V7LinearLayoutManager(mContext, V7LinearLayoutManager.HORIZONTAL, false));
+        if (hotList != null) {
+            if (hotList.getLayoutManager() == null) {
+                hotList.setLayoutManager(new V7LinearLayoutManager(mContext, V7LinearLayoutManager.HORIZONTAL, false));
+                lastRecGridStyle = false;
+                lastRecSpanCount = 1;
+            }
+            if (hotList.getAdapter() == null) {
+                homeHotVodAdapter = new HomeHotVodAdapter(null, "");
+                hotList.setAdapter(homeHotVodAdapter);
+            }
         }
     }
 
@@ -218,9 +288,14 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
 
                 if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2) && HawkConfig.hotVodDelete) {
                     homeHotVodAdapter.remove(position);
-                    VodInfo vodInfo = RoomDataManger.getVodInfo(vod.sourceKey, vod.id);
-                    assert vodInfo != null;
-                    RoomDataManger.deleteVodRecord(vod.sourceKey, vodInfo);
+                    final String delSourceKey = vod.sourceKey;
+                    final String delId = vod.id;
+                    HISTORY_IO_EXECUTOR.execute(() -> {
+                        VodInfo vodInfo = RoomDataManger.getVodInfo(delSourceKey, delId);
+                        if (vodInfo != null) {
+                            RoomDataManger.deleteVodRecord(delSourceKey, vodInfo);
+                        }
+                    });
                     Toast.makeText(mContext, "已删除当前记录", Toast.LENGTH_SHORT).show();
                 } else if (vod.id != null && vod.id.startsWith("msearch:")) {
                     jumpSearch(vod);
@@ -265,12 +340,16 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         tvHotList.setOnItemListener(new TvRecyclerView.OnItemListener() {
             @Override
             public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
+                }
             }
 
             @Override
             public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.05f).scaleY(1.05f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                if (itemView != null) {
+                    itemView.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
+                }
             }
 
             @Override
@@ -386,24 +465,29 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
             }
             String doubanUrl = "https://movie.douban.com/j/new_search_subjects?sort=U&range=0,10&tags=&playable=1&start=0&year_range=" + year + "," + year;
             OkGo.<String>get(doubanUrl)
+                    .tag(TAG_USER_HOT_DOUBAN)
                     .headers("User-Agent", UA.randomOne())
                     .execute(new AbsCallback<String>() {
                         @Override
                         public void onSuccess(Response<String> response) {
-                            String netJson = response.body();
+                            String netJson = response != null ? response.body() : null;
+                            if (netJson == null || netJson.isEmpty()) return;
                             Hawk.put("home_hot_day", today);
                             Hawk.put("home_hot", netJson);
+                            ArrayList<Movie.Video> parsed = loadHots(netJson);
+                            if (isFragmentUnavailable() || mActivity == null) return;
                             mActivity.runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    adapter.setNewData(loadHots(netJson));
+                                    if (isFragmentUnavailable()) return;
+                                    adapter.setNewData(parsed);
                                 }
                             });
                         }
 
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
-                            return response.body().string();
+                            return response.body() != null ? response.body().string() : "";
                         }
                     });
         } catch (Throwable th) {
@@ -440,9 +524,9 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         @Override
         public void onFocusChange(View v, boolean hasFocus) {
             if (hasFocus)
-                v.animate().scaleX(1.05f).scaleY(1.05f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                v.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
             else
-                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(120).setInterpolator(new DecelerateInterpolator()).start();
         }
     };
 
@@ -478,7 +562,11 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
 
     @Override
     public void onDestroy() {
+        OkGo.getInstance().cancelTag(TAG_USER_HOT_DOUBAN);
+        historyLoadSeq.incrementAndGet();
         super.onDestroy();
-        EventBus.getDefault().unregister(this);
+        if (EventBus.getDefault().isRegistered(this)) {
+            EventBus.getDefault().unregister(this);
+        }
     }
 }

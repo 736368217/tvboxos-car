@@ -59,11 +59,18 @@ public class HomeHotVodAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
         tvDel.setVisibility(HawkConfig.hotVodDelete ? View.VISIBLE : View.GONE);
 
         TextView tvRate = helper.getView(R.id.tvRate);
+        String badgeText = tvRateValue;
         if (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2) {
             SourceBean bean = ApiConfig.get().getSource(item.sourceKey);
-            tvRateValue = bean != null ? bean.getName() : "";
+            badgeText = bean != null ? bean.getName() : "";
         }
-        tvRate.setText(tvRateValue);
+        if (TextUtils.isEmpty(badgeText)) {
+            tvRate.setText("");
+            tvRate.setVisibility(View.GONE);
+        } else {
+            tvRate.setText(badgeText);
+            tvRate.setVisibility(View.VISIBLE);
+        }
 
         TextView tvNote = helper.getView(R.id.tvNote);
         if (item.note == null || item.note.isEmpty()) {
