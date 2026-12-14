@@ -1,21 +1,21 @@
 package com.github.tvbox.osc.ui.dialog;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.widget.TextView;
 import android.widget.Toast;
 
-import android.Manifest;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 
 import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.car.CarEnhance;
 import com.github.tvbox.osc.car.InAppBackButton;
-import com.github.tvbox.osc.R;
-import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.ui.activity.AudioDiagnosticActivity;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -36,152 +36,171 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
     }
 
     private void render() {
-        clearRows();
-        final Activity owner = ownerActivity();
+        rebuildRowsPreservingScroll(() -> {
+            final Activity owner = ownerActivity();
 
-        addRow("智能音效", "人声动态优化与舱内路噪自适应（关闭为原始直通）",
-                CarEnhance.audioEnhancementEnabled() ? "已开启" : "已关闭", v -> {
-                    CarEnhance.toggleAudioEnhancement();
-                    notifyChanged();
-                    render();
-                });
+            addSectionHeader("影音增强");
 
-        addRow("应用内音量", "播放页左右区域上下滑动调整，不修改系统音量",
-                Math.round(CarEnhance.appGain() * 100) + "%", null);
-
-        addRow("音量测试片", "使用当前 EXO 音频处理档位播放内置诊断片", "播放", v -> {
-            if (owner != null) owner.startActivity(new Intent(owner, AudioDiagnosticActivity.class));
-        });
-
-        int srPref = CarEnhance.preferredSrTier();
-        addRow("超分档位", "播放页「超分补帧」开关开启时使用的超分档位（当前：" + (CarEnhance.videoSrEnabled() ? "已开启" : "已关闭") + "）",
-                "Lv" + srPref + " " + VideoEnhanceTiers.srName(srPref), v -> showTierPicker(true));
-
-        int memcPref = CarEnhance.preferredMemcTier();
-        addRow("补帧档位", "播放页「超分补帧」开关开启时使用的补帧档位（当前：" + (CarEnhance.videoInterpEnabled() ? "已开启" : "已关闭") + "）",
-                "Lv" + memcPref + " " + VideoEnhanceTiers.memcName(memcPref), v -> showTierPicker(false));
-
-        String backState = InAppBackButton.isEnabled() ? "已开启" : "已关闭";
-        addRow("本应用返回", "边缘手势返回组件", backState, v -> {
-            InAppBackButton.setEnabled(owner, !InAppBackButton.isEnabled());
-            notifyChanged();
-            render();
-        });
-
-        addRow("carclash 返回状态", "只有 carclash 提供只读状态接口后才能精确判断",
-                InAppBackButton.carClashBackSummary(getContext()), null);
-
-        String side = InAppBackButton.getSide();
-        addRow("触发位置", "从屏幕边缘向内滑动", HawkConfig.BACK_SIDE_RIGHT.equals(side) ? "右侧" : "左侧", v -> {
-            InAppBackButton.setSide(owner, HawkConfig.BACK_SIDE_RIGHT.equals(side)
-                    ? HawkConfig.BACK_SIDE_LEFT : HawkConfig.BACK_SIDE_RIGHT);
-            notifyChanged();
-            render();
-        });
-
-        int seconds = InAppBackButton.getHideSeconds();
-        addRow("提示自动隐藏", "隐藏后仍可从边缘发起手势", seconds == 0 ? "常驻" : seconds + " 秒", v -> {
-            InAppBackButton.setHideSeconds(owner, seconds == 4 ? 6 : seconds == 6 ? 8 : seconds == 8 ? 0 : 4);
-            notifyChanged();
-            render();
-        });
-
-        boolean brightness = Hawk.get(HawkConfig.BRIGHTNESS_GESTURE, false);
-        addRow("亮度手势", "播放页左侧上下滑动调整窗口亮度", brightness ? "已开启" : "跟随系统", v -> {
-            Hawk.put(HawkConfig.BRIGHTNESS_GESTURE, !brightness);
-            notifyChanged();
-            render();
-        });
-
-        addRow("订阅缓存", "首页优先使用缓存；这里立即拉取并刷新首页", "立即更新", v -> {
-            if (owner == null) return;
-            Toast.makeText(getContext(), "正在更新订阅…", Toast.LENGTH_SHORT).show();
-            ApiConfig.get().loadConfig(false, new ApiConfig.LoadConfigCallback() {
-                @Override public void notice(String msg) { }
-
-                @Override public void success() {
-                    EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_SOURCE_CHANGE, 0));
-                    Toast.makeText(getContext(), "订阅已更新", Toast.LENGTH_SHORT).show();
-                }
-
-                @Override public void error(String msg) {
-                    Toast.makeText(getContext(), "更新失败：" + msg, Toast.LENGTH_SHORT).show();
-                }
-            }, owner);
-        });
-
-        boolean cabinRec = com.github.tvbox.osc.diag.CabinAudioRecorder.isEnabled();
-        addRow("行车诊断录音上云",
-                "播放时自动录制 60s AAC 分片上云并观测车内底噪（AI/通话时自动让行，默认关）",
-                com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary(), v -> {
-            if (!cabinRec) {
-                if (!com.github.tvbox.osc.diag.CabinAudioRecorder.hasRecordPermission(getContext())) {
-                    if (owner != null) {
-                        ActivityCompat.requestPermissions(owner, new String[]{Manifest.permission.RECORD_AUDIO}, 1041);
-                        Toast.makeText(getContext(), "请授予麦克风权限后再次开启自动录音", Toast.LENGTH_LONG).show();
-                    }
-                } else if (com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), true)) {
-                    Toast.makeText(getContext(), "已开启播放自动录音上云（退出播放即停）", Toast.LENGTH_SHORT).show();
-                }
-            } else {
-                com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), false);
-                Toast.makeText(getContext(), "已关闭播放诊断录音", Toast.LENGTH_SHORT).show();
-            }
-            notifyChanged();
-            render();
-        });
-
-        addRow("录音自测 (5秒)", "独立验证开麦、底噪与 AAC 编码", "开始自测", v -> {
-            Toast.makeText(getContext(), "正在自测录音 5 秒…", Toast.LENGTH_SHORT).show();
-            com.github.tvbox.osc.diag.CabinAudioRecorder.get().runSelfTest(getContext(), msg -> {
-                if (owner != null) {
-                    owner.runOnUiThread(() -> {
-                        Toast.makeText(getContext(), msg, Toast.LENGTH_LONG).show();
-                        render();
+            final TextView[] audioValueRef = new TextView[1];
+            audioValueRef[0] = addRow("智能音效", "人声动态优化与舱内路噪自适应（关闭为原始直通）",
+                    CarEnhance.audioEnhancementEnabled() ? "已开启" : "已关闭", v -> {
+                        CarEnhance.toggleAudioEnhancement();
+                        updateRowValue(audioValueRef[0], CarEnhance.audioEnhancementEnabled() ? "已开启" : "已关闭");
+                        notifyChanged();
                     });
-                }
-            });
-        });
 
-        addRow("导出诊断包", "打包全部本地日志与录音到下载目录/局域网", "导出 ZIP", v -> {
-            final android.content.Context ctx = getContext();
-            Toast.makeText(ctx, "正在打包诊断包…", Toast.LENGTH_SHORT).show();
-            // 本地缓存最多 32 MB，压缩必须离开主线程，否则会 ANR。
-            new Thread(() -> {
-                final java.io.File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(ctx);
-                final String lan = com.github.tvbox.osc.server.ControlManager.get().getAddress(true);
+            addRow("应用内音量", "播放页左右区域上下滑动调整，不修改系统音量",
+                    Math.round(CarEnhance.appGain() * 100) + "%", null);
+
+            addRow("音量测试片", "使用当前 EXO 音频处理档位播放内置诊断片", "播放", v -> {
+                if (owner != null) owner.startActivity(new Intent(owner, AudioDiagnosticActivity.class));
+            });
+
+            int srPref = CarEnhance.preferredSrTier();
+            addRow("超分档位", "播放页「超分补帧」开关开启时使用的超分档位（当前：" + (CarEnhance.videoSrEnabled() ? "已开启" : "已关闭") + "）",
+                    "Lv" + srPref + " " + VideoEnhanceTiers.srName(srPref), v -> showTierPicker(true));
+
+            int memcPref = CarEnhance.preferredMemcTier();
+            addRow("补帧档位", "播放页「超分补帧」开关开启时使用的补帧档位（当前：" + (CarEnhance.videoInterpEnabled() ? "已开启" : "已关闭") + "）",
+                    "Lv" + memcPref + " " + VideoEnhanceTiers.memcName(memcPref), v -> showTierPicker(false));
+
+            addSectionHeader("返回手势");
+
+            final TextView[] backValueRef = new TextView[1];
+            backValueRef[0] = addRow("本应用返回", "边缘手势返回组件",
+                    InAppBackButton.isEnabled() ? "已开启" : "已关闭", v -> {
+                        InAppBackButton.setEnabled(owner, !InAppBackButton.isEnabled());
+                        updateRowValue(backValueRef[0], InAppBackButton.isEnabled() ? "已开启" : "已关闭");
+                        notifyChanged();
+                    });
+
+            addRow("carclash 返回状态", "只有 carclash 提供只读状态接口后才能精确判断",
+                    InAppBackButton.carClashBackSummary(getContext()), null);
+
+            final TextView[] sideValueRef = new TextView[1];
+            sideValueRef[0] = addRow("触发位置", "从屏幕边缘向内滑动",
+                    HawkConfig.BACK_SIDE_RIGHT.equals(InAppBackButton.getSide()) ? "右侧" : "左侧", v -> {
+                        String curSide = InAppBackButton.getSide();
+                        String nextSide = HawkConfig.BACK_SIDE_RIGHT.equals(curSide)
+                                ? HawkConfig.BACK_SIDE_LEFT : HawkConfig.BACK_SIDE_RIGHT;
+                        InAppBackButton.setSide(owner, nextSide);
+                        updateRowValue(sideValueRef[0], HawkConfig.BACK_SIDE_RIGHT.equals(nextSide) ? "右侧" : "左侧");
+                        notifyChanged();
+                    });
+
+            final TextView[] hideValueRef = new TextView[1];
+            int initSeconds = InAppBackButton.getHideSeconds();
+            hideValueRef[0] = addRow("提示自动隐藏", "隐藏后仍可从边缘发起手势",
+                    initSeconds == 0 ? "常驻" : initSeconds + " 秒", v -> {
+                        int cur = InAppBackButton.getHideSeconds();
+                        int next = cur == 4 ? 6 : cur == 6 ? 8 : cur == 8 ? 0 : 4;
+                        InAppBackButton.setHideSeconds(owner, next);
+                        updateRowValue(hideValueRef[0], next == 0 ? "常驻" : next + " 秒");
+                        notifyChanged();
+                    });
+
+            final TextView[] brightnessValueRef = new TextView[1];
+            brightnessValueRef[0] = addRow("亮度手势", "播放页左侧上下滑动调整窗口亮度",
+                    Hawk.get(HawkConfig.BRIGHTNESS_GESTURE, false) ? "已开启" : "跟随系统", v -> {
+                        boolean next = !Hawk.get(HawkConfig.BRIGHTNESS_GESTURE, false);
+                        Hawk.put(HawkConfig.BRIGHTNESS_GESTURE, next);
+                        updateRowValue(brightnessValueRef[0], next ? "已开启" : "跟随系统");
+                        notifyChanged();
+                    });
+
+            addSectionHeader("诊断与缓存");
+
+            addRow("订阅缓存", "首页优先使用缓存；这里立即拉取并刷新首页", "立即更新", v -> {
                 if (owner == null) return;
-                owner.runOnUiThread(() -> {
-                    if (zip != null && zip.isFile()) {
-                        String hint = "已导出 " + (zip.length() / 1024) + "KB：" + zip.getName();
-                        if (lan != null && !lan.isEmpty()) hint += "\n局域网下载：" + lan + "/diag.zip";
-                        Toast.makeText(getContext(), hint, Toast.LENGTH_LONG).show();
-                    } else {
-                        Toast.makeText(getContext(), "导出失败：暂无可用日志", Toast.LENGTH_SHORT).show();
+                Toast.makeText(getContext(), "正在更新订阅…", Toast.LENGTH_SHORT).show();
+                ApiConfig.get().loadConfig(false, new ApiConfig.LoadConfigCallback() {
+                    @Override public void notice(String msg) { }
+
+                    @Override public void success() {
+                        EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HOME_SOURCE_CHANGE, 0));
+                        Toast.makeText(getContext(), "订阅已更新", Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override public void error(String msg) {
+                        Toast.makeText(getContext(), "更新失败：" + msg, Toast.LENGTH_SHORT).show();
+                    }
+                }, owner);
+            });
+
+            final TextView[] cabinRecValueRef = new TextView[1];
+            cabinRecValueRef[0] = addRow("行车诊断录音上云",
+                    "播放时自动录制 60s AAC 分片上云并观测车内底噪（AI/通话时自动让行，默认关）",
+                    com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary(), v -> {
+                boolean cabinRec = com.github.tvbox.osc.diag.CabinAudioRecorder.isEnabled();
+                if (!cabinRec) {
+                    if (!com.github.tvbox.osc.diag.CabinAudioRecorder.hasRecordPermission(getContext())) {
+                        if (owner != null) {
+                            ActivityCompat.requestPermissions(owner, new String[]{Manifest.permission.RECORD_AUDIO}, 1041);
+                            Toast.makeText(getContext(), "请授予麦克风权限后再次开启自动录音", Toast.LENGTH_LONG).show();
+                        }
+                    } else if (com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), true)) {
+                        Toast.makeText(getContext(), "已开启播放自动录音上云（退出播放即停）", Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), false);
+                    Toast.makeText(getContext(), "已关闭播放诊断录音", Toast.LENGTH_SHORT).show();
+                }
+                updateRowValue(cabinRecValueRef[0], com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary());
+                notifyChanged();
+            });
+
+            addRow("录音自测 (5秒)", "独立验证开麦、底噪与 AAC 编码", "开始自测", v -> {
+                Toast.makeText(getContext(), "正在自测录音 5 秒…", Toast.LENGTH_SHORT).show();
+                com.github.tvbox.osc.diag.CabinAudioRecorder.get().runSelfTest(getContext(), msg -> {
+                    if (owner != null) {
+                        owner.runOnUiThread(() -> {
+                            Toast.makeText(getContext(), msg, Toast.LENGTH_LONG).show();
+                            render();
+                        });
                     }
                 });
-            }, "diag-zip-export").start();
-        });
+            });
 
-        addRow("诊断日志上传", "上传当前诊断批次到发布通道", "立即上传", v -> {
-            com.github.tvbox.osc.diag.DiagLog.event("diag_upload_manual");
-            com.github.tvbox.osc.diag.DiagLog.uploadNow();
-            Toast.makeText(getContext(), com.github.tvbox.osc.diag.DiagLog.status(), Toast.LENGTH_LONG).show();
-        });
+            addRow("导出诊断包", "打包全部本地日志与录音到下载目录/局域网", "导出 ZIP", v -> {
+                final android.content.Context ctx = getContext();
+                Toast.makeText(ctx, "正在打包诊断包…", Toast.LENGTH_SHORT).show();
+                // 本地缓存最多 32 MB，压缩必须离开主线程，否则会 ANR。
+                new Thread(() -> {
+                    final java.io.File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(ctx);
+                    final String lan = com.github.tvbox.osc.server.ControlManager.get().getAddress(true);
+                    if (owner == null) return;
+                    owner.runOnUiThread(() -> {
+                        if (zip != null && zip.isFile()) {
+                            String hint = "已导出 " + (zip.length() / 1024) + "KB：" + zip.getName();
+                            if (lan != null && !lan.isEmpty()) hint += "\n局域网下载：" + lan + "/diag.zip";
+                            Toast.makeText(getContext(), hint, Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(getContext(), "导出失败：暂无可用日志", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }, "diag-zip-export").start();
+            });
 
-        addRow("诊断信息", "复制版本与当前功能状态", "复制", v -> {
-            ClipboardManager clipboard = (ClipboardManager) getContext()
-                    .getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("TVBox 诊断",
-                        "TVBox " + BuildConfig.VERSION_NAME
-                                + "\nvolume=" + Math.round(CarEnhance.appGain() * 100) + "%"
-                                + "\naudio=" + CarEnhance.audioProcessingMode().label
-                                + "\nback=" + InAppBackButton.getMode()
-                                + "\ncarclash=" + InAppBackButton.carClashBackSummary(getContext())
-                                + "\ncabinRec=" + com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary()));
-            }
-            Toast.makeText(getContext(), "诊断信息已复制", Toast.LENGTH_SHORT).show();
+            addRow("诊断日志上传", "上传当前诊断批次到发布通道", "立即上传", v -> {
+                com.github.tvbox.osc.diag.DiagLog.event("diag_upload_manual");
+                com.github.tvbox.osc.diag.DiagLog.uploadNow();
+                Toast.makeText(getContext(), com.github.tvbox.osc.diag.DiagLog.status(), Toast.LENGTH_LONG).show();
+            });
+
+            addRow("诊断信息", "复制版本与当前功能状态", "复制", v -> {
+                ClipboardManager clipboard = (ClipboardManager) getContext()
+                        .getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("TVBox 诊断",
+                            "TVBox " + BuildConfig.VERSION_NAME
+                                    + "\nvolume=" + Math.round(CarEnhance.appGain() * 100) + "%"
+                                    + "\naudio=" + CarEnhance.audioProcessingMode().label
+                                    + "\nback=" + InAppBackButton.getMode()
+                                    + "\ncarclash=" + InAppBackButton.carClashBackSummary(getContext())
+                                    + "\ncabinRec=" + com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary()));
+                }
+                Toast.makeText(getContext(), "诊断信息已复制", Toast.LENGTH_SHORT).show();
+            });
         });
     }
 

@@ -52,6 +52,7 @@
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
+            android:minHeight="@dimen/vs_50"
             android:padding="@dimen/vs_12"
             android:text="关闭"
             android:textColor="@color/dialog_text_primary"

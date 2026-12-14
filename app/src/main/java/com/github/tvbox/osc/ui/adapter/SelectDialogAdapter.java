@@ -84,14 +84,19 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
         T value = data.get(position);
         String name = dialogInterface.getDisplay(value);
         TextView view = holder.itemView.findViewById(R.id.tvName);
-        if (position == select) {
-            view.setTextColor(0xff02f8e1);
-            view .setTypeface(Typeface.defaultFromStyle(Typeface.BOLD));
-        }else {
-            view.setTextColor(Color.WHITE);
-            view .setTypeface(Typeface.defaultFromStyle(Typeface.NORMAL));
+        boolean selected = position == select;
+        holder.itemView.setSelected(selected);
+        if (view != null) {
+            view.setSelected(selected);
+            if (selected) {
+                view.setTextColor(0xff02f8e1);
+                view.setTypeface(Typeface.defaultFromStyle(Typeface.BOLD));
+            } else {
+                view.setTextColor(Color.WHITE);
+                view.setTypeface(Typeface.defaultFromStyle(Typeface.NORMAL));
+            }
+            view.setText(name);
         }
-        view.setText(name);
         holder.itemView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

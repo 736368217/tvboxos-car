@@ -1,16 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_focused="true">
+    <item android:state_pressed="true">
         <shape>
-            <corners android:radius="@dimen/vs_5" />
-            <solid android:color="@color/color_6632364E" />
-            <stroke android:width="@dimen/vs_2" android:color="@android:color/white" />
+            <corners android:radius="@dimen/vs_8" />
+            <solid android:color="@color/car_accent_press_fill" />
+            <stroke android:width="@dimen/vs_2" android:color="@color/car_accent_stroke" />
         </shape>
     </item>
-    <item android:state_focused="false">
+    <item android:state_focused="true">
         <shape>
-            <corners android:radius="@dimen/vs_5" />
+            <corners android:radius="@dimen/vs_8" />
             <solid android:color="@color/color_6632364E" />
+            <stroke android:width="@dimen/vs_2" android:color="@color/car_accent_stroke" />
+        </shape>
+    </item>
+    <item android:state_selected="true">
+        <shape>
+            <corners android:radius="@dimen/vs_8" />
+            <solid android:color="@color/car_accent_fill" />
+            <stroke android:width="@dimen/vs_2" android:color="@color/car_accent_stroke" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <corners android:radius="@dimen/vs_8" />
+            <solid android:color="@color/car_tile_bg" />
+            <stroke android:width="@dimen/vs_1" android:color="@color/car_tile_stroke" />
         </shape>
     </item>
 </selector>

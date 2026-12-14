@@ -72,6 +72,16 @@ public class ApiDialog extends BaseDialog {
         inputApi = findViewById(R.id.input);
         inputApiLive = findViewById(R.id.inputLive);
         inputConfirm = findViewById(R.id.inputConfirm);
+        View inputCancel = findViewById(R.id.inputCancel);
+        if (inputCancel != null) {
+            inputCancel.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    hideKeyboard();
+                    dismiss();
+                }
+            });
+        }
         //内置网络接口在此处添加
         inputApi.setText(Hawk.get(HawkConfig.API_URL, ""));
         inputApiLive.setText(Hawk.get(HawkConfig.LIVE_API_URL, Hawk.get(HawkConfig.API_URL)));
@@ -183,16 +193,23 @@ public class ApiDialog extends BaseDialog {
                 && event.getKeyCode() == KeyEvent.KEYCODE_ENTER;
     }
 
-    private void focusConfirm() {
+    private void hideKeyboard() {
         InputMethodManager imm = (InputMethodManager) inputApiLive.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) imm.hideSoftInputFromWindow(inputApiLive.getWindowToken(), 0);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(inputApiLive.getWindowToken(), 0);
+            imm.hideSoftInputFromWindow(inputApi.getWindowToken(), 0);
+        }
+    }
+
+    private void focusConfirm() {
+        hideKeyboard();
         inputApiLive.clearFocus();
         inputConfirm.requestFocus();
     }
 
     private void refreshQRCode() {
         String address = ControlManager.get().getAddress(false);
-        tvAddress.setText(String.format("手机/电脑扫描上方二维码或者直接浏览器访问地址\n%s", address));
+        tvAddress.setText(String.format("手机/电脑扫描左侧二维码或者直接浏览器访问地址\n%s", address));
         ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address+"api.html", AutoSizeUtils.mm2px(getContext(), 300), AutoSizeUtils.mm2px(getContext(), 300)));
     }
 

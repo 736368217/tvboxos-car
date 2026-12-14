@@ -243,10 +243,19 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
             mLoadService = LoadSir.getDefault().register(view, new Callback.OnReloadListener() {
                 @Override
                 public void onReload(View v) {
+                    onLoadSirReload();
+                }
+            });
+            mLoadService.setCallBack(EmptyCallback.class, (context, emptyView) -> {
+                View reloadBtn = emptyView.findViewById(R.id.btn_reload);
+                if (reloadBtn != null) {
+                    reloadBtn.setOnClickListener(v -> onLoadSirReload());
                 }
             });
         }
     }
+
+    protected void onLoadSirReload() {}
 
     protected void showLoading() {
         if (mLoadService != null) {

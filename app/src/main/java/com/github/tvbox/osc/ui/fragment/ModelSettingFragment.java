@@ -15,8 +15,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.DiffUtil;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.car.InAppBackButton;
 import com.github.tvbox.osc.api.ApiConfig;
@@ -116,16 +118,29 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     @Override
     protected void init() {
+        View settingBack = findViewById(R.id.tvSettingBack);
+        if (settingBack != null) {
+            settingBack.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                if (mActivity != null) {
+                    mActivity.onBackPressed();
+                }
+            });
+        }
+        TextView tvSettingVersion = findViewById(R.id.tvSettingVersion);
+        if (tvSettingVersion != null) {
+            tvSettingVersion.setText("B01 · " + BuildConfig.VERSION_NAME);
+        }
         tvFastSearchText = findViewById(R.id.showFastSearchText);
-        tvFastSearchText.setText(Hawk.get(HawkConfig.FAST_SEARCH_MODE, true) ? "开启" : "关闭");
+        setToggleValue(tvFastSearchText, Hawk.get(HawkConfig.FAST_SEARCH_MODE, true), "开启", "关闭");
         tvm3u8AdText = findViewById(R.id.m3u8AdText);
-        tvm3u8AdText.setText(Hawk.get(HawkConfig.M3U8_PURIFY, false) ? "开启" : "关闭");
+        setToggleValue(tvm3u8AdText, Hawk.get(HawkConfig.M3U8_PURIFY, false), "开启", "关闭");
         tvAutoSwitchLineText = findViewById(R.id.autoSwitchLineText);
-        tvAutoSwitchLineText.setText(Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true) ? "开启" : "关闭");
+        setToggleValue(tvAutoSwitchLineText, Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true), "开启", "关闭");
         tvRecStyleText = findViewById(R.id.showRecStyleText);
-        tvRecStyleText.setText(Hawk.get(HawkConfig.HOME_REC_STYLE, false) ? "是" : "否");
+        setToggleValue(tvRecStyleText, Hawk.get(HawkConfig.HOME_REC_STYLE, false), "是", "否");
         tvShowPreviewText = findViewById(R.id.showPreviewText);
-        tvShowPreviewText.setText(Hawk.get(HawkConfig.SHOW_PREVIEW, true) ? "开启" : "关闭");
+        setToggleValue(tvShowPreviewText, Hawk.get(HawkConfig.SHOW_PREVIEW, true), "开启", "关闭");
         tvDebugOpen = findViewById(R.id.tvDebugOpen);
         tvParseWebView = findViewById(R.id.tvParseWebView);
         tvMediaCodec = findViewById(R.id.tvMediaCodec);
@@ -145,7 +160,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvSearchView = findViewById(R.id.tvSearchView);
         tvIjkCachePlay = findViewById(R.id.tvIjkCachePlay);
         tvMediaCodec.setText(Hawk.get(HawkConfig.IJK_CODEC, "硬解码"));
-        tvDebugOpen.setText(Hawk.get(HawkConfig.DEBUG_OPEN, false) ? "已打开" : "已关闭");
+        setToggleValue(tvDebugOpen, Hawk.get(HawkConfig.DEBUG_OPEN, false), "已打开", "已关闭");
         tvParseWebView.setText(Hawk.get(HawkConfig.PARSE_WEBVIEW, true) ? "系统自带" : "XWalkView");
         tvApi.setText(Hawk.get(HawkConfig.API_URL, ""));
         refreshApiLineText();
@@ -153,7 +168,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvDns.setText(OkGoHelper.dnsHttpsList.get(Hawk.get(HawkConfig.DOH_URL, 0)));
         tvHomeRec.setText(getHomeRecName(Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC)));
         tvHistoryNum.setText(HistoryHelper.getHistoryNumName(Hawk.get(HawkConfig.HISTORY_NUM, 0)));
-        tvHistoryMerge.setText(Hawk.get(HawkConfig.HISTORY_MERGE, false) ? "开启" : "关闭");
+        setToggleValue(tvHistoryMerge, Hawk.get(HawkConfig.HISTORY_MERGE, false), "开启", "关闭");
         tvSearchView.setText(getSearchView(Hawk.get(HawkConfig.SEARCH_VIEW, 0)));
         tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
         tvScale.setText(PlayerHelper.getScaleName(Hawk.get(HawkConfig.PLAY_SCALE, 0)));
@@ -166,8 +181,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                Hawk.put(HawkConfig.DEBUG_OPEN, !Hawk.get(HawkConfig.DEBUG_OPEN, false));
-                tvDebugOpen.setText(Hawk.get(HawkConfig.DEBUG_OPEN, false) ? "已打开" : "已关闭");
+                boolean debugOpen = !Hawk.get(HawkConfig.DEBUG_OPEN, false);
+                Hawk.put(HawkConfig.DEBUG_OPEN, debugOpen);
+                setToggleValue(tvDebugOpen, debugOpen, "已打开", "已关闭");
             }
         });
         tvAdvancedSummary = findViewById(R.id.tvAdvancedSummary);
@@ -702,8 +718,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                Hawk.put(HawkConfig.SHOW_PREVIEW, !Hawk.get(HawkConfig.SHOW_PREVIEW, true));
-                tvShowPreviewText.setText(Hawk.get(HawkConfig.SHOW_PREVIEW, true) ? "开启" : "关闭");
+                boolean enable = !Hawk.get(HawkConfig.SHOW_PREVIEW, true);
+                Hawk.put(HawkConfig.SHOW_PREVIEW, enable);
+                setToggleValue(tvShowPreviewText, enable, "开启", "关闭");
             }
         });
         findViewById(R.id.llHistoryNum).setOnClickListener(new View.OnClickListener() {
@@ -746,17 +763,18 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                Hawk.put(HawkConfig.FAST_SEARCH_MODE, !Hawk.get(HawkConfig.FAST_SEARCH_MODE, true));
-                tvFastSearchText.setText(Hawk.get(HawkConfig.FAST_SEARCH_MODE, true) ? "开启" : "关闭");
+                boolean enable = !Hawk.get(HawkConfig.FAST_SEARCH_MODE, true);
+                Hawk.put(HawkConfig.FAST_SEARCH_MODE, enable);
+                setToggleValue(tvFastSearchText, enable, "开启", "关闭");
             }
         });
         findViewById(R.id.m3u8Ad).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                boolean is_purify=Hawk.get(HawkConfig.M3U8_PURIFY, false);
-                Hawk.put(HawkConfig.M3U8_PURIFY, !is_purify);
-                tvm3u8AdText.setText(!is_purify ? "开启" : "关闭");
+                boolean is_purify = !Hawk.get(HawkConfig.M3U8_PURIFY, false);
+                Hawk.put(HawkConfig.M3U8_PURIFY, is_purify);
+                setToggleValue(tvm3u8AdText, is_purify, "开启", "关闭");
             }
         });
         findViewById(R.id.autoSwitchLine).setOnClickListener(new View.OnClickListener() {
@@ -765,15 +783,16 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(v);
                 boolean enable = !Hawk.get(HawkConfig.AUTO_SWITCH_LINE, true);
                 Hawk.put(HawkConfig.AUTO_SWITCH_LINE, enable);
-                tvAutoSwitchLineText.setText(enable ? "开启" : "关闭");
+                setToggleValue(tvAutoSwitchLineText, enable, "开启", "关闭");
             }
         });
         findViewById(R.id.llHomeRecStyle).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                Hawk.put(HawkConfig.HOME_REC_STYLE, !Hawk.get(HawkConfig.HOME_REC_STYLE, false));
-                tvRecStyleText.setText(Hawk.get(HawkConfig.HOME_REC_STYLE, false) ? "是" : "否");
+                boolean enable = !Hawk.get(HawkConfig.HOME_REC_STYLE, false);
+                Hawk.put(HawkConfig.HOME_REC_STYLE, enable);
+                setToggleValue(tvRecStyleText, enable, "是", "否");
             }
         });
 
@@ -783,7 +802,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(v);
                 boolean historyMerge = !Hawk.get(HawkConfig.HISTORY_MERGE, false);
                 Hawk.put(HawkConfig.HISTORY_MERGE, historyMerge);
-                tvHistoryMerge.setText(historyMerge ? "开启" : "关闭");
+                setToggleValue(tvHistoryMerge, historyMerge, "开启", "关闭");
             }
         });
 
@@ -1097,6 +1116,16 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvAdvancedSummary.setText(back + " · " + brightness);
     }
 
+    /** 统一为开关型设置项着青色（开）或次要灰白（关），提升扫视辨识度。 */
+    private void setToggleValue(TextView view, boolean enabled, String onText, String offText) {
+        if (view == null) return;
+        view.setText(enabled ? onText : offText);
+        if (mContext != null) {
+            view.setTextColor(ContextCompat.getColor(mContext,
+                    enabled ? R.color.car_accent : R.color.car_text_muted));
+        }
+    }
+
     /** 「检查更新」行：只有远端确实比本机新时才提示，缓存标志过期不会再误报。 */
     private void refreshCheckUpdateSummary() {
         if (tvCheckUpdateSummary == null) return;
@@ -1107,8 +1136,14 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 && com.github.tvbox.osc.update.UpdateVersion.hasUpdate(local, tag);
         if (ahead) {
             tvCheckUpdateSummary.setText("有新版本 " + tag.replace("v", ""));
+            if (mContext != null) {
+                tvCheckUpdateSummary.setTextColor(ContextCompat.getColor(mContext, R.color.car_accent));
+            }
         } else {
             tvCheckUpdateSummary.setText(local);
+            if (mContext != null) {
+                tvCheckUpdateSummary.setTextColor(ContextCompat.getColor(mContext, R.color.car_text_secondary));
+            }
         }
     }
 }

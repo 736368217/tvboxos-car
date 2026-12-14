@@ -1,31 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="@dimen/vs_600"
-    android:layout_height="match_parent"
-    android:background="@drawable/bg_dialog_rounded"
-    android:elevation="5dp"
-    android:padding="@dimen/vs_10">
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
 
-    <androidx.core.widget.NestedScrollView
-        android:layout_width="match_parent"
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:layout_width="@dimen/vs_720"
         android:layout_height="wrap_content"
-        android:maxHeight="@dimen/vs_400"
-        android:background="@drawable/bg_scrollview"
-        android:fillViewport="true"
-        android:scrollbarStyle="insideOverlay"
-        android:fadeScrollbars="true">
+        android:layout_gravity="center"
+        android:background="@drawable/shape_danmu_setting_bg"
+        android:padding="@dimen/vs_24">
 
         <TextView
-            android:id="@+id/describe"
+            android:id="@+id/tvDescTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:text="剧情简介"
+            android:textColor="@color/dialog_text_primary"
+            android:textSize="@dimen/ts_28"
+            android:textStyle="bold"
+            app:layout_constraintBottom_toBottomOf="@+id/btnClose"
+            app:layout_constraintLeft_toLeftOf="parent"
+            app:layout_constraintRight_toLeftOf="@+id/btnClose"
+            app:layout_constraintTop_toTopOf="@+id/btnClose" />
+
+        <TextView
+            android:id="@+id/btnClose"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/button_danmu_setting"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minHeight="@dimen/vs_48"
+            android:minWidth="@dimen/vs_100"
+            android:paddingLeft="@dimen/vs_20"
+            android:paddingTop="@dimen/vs_8"
+            android:paddingRight="@dimen/vs_20"
+            android:paddingBottom="@dimen/vs_8"
+            android:text="关闭"
+            android:textColor="@color/dialog_text_primary"
+            android:textSize="@dimen/ts_22"
+            app:layout_constraintRight_toRightOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <androidx.core.widget.NestedScrollView
+            android:id="@+id/descScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:lineSpacingExtra="4dp"
-            android:padding="@dimen/vs_20"
-            android:textColor="@color/color_text_primary"
-            android:textSize="@dimen/ts_24"
-            android:focusable="true"
-            android:focusableInTouchMode="true" />
+            android:layout_marginTop="@dimen/vs_14"
+            android:fadeScrollbars="true"
+            android:fillViewport="true"
+            android:scrollbarStyle="insideOverlay"
+            app:layout_constrainedHeight="true"
+            app:layout_constraintHeight_max="@dimen/vs_480"
+            app:layout_constraintLeft_toLeftOf="parent"
+            app:layout_constraintRight_toRightOf="parent"
+            app:layout_constraintTop_toBottomOf="@+id/btnClose">
 
-    </androidx.core.widget.NestedScrollView>
+            <TextView
+                android:id="@+id/describe"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="true"
+                android:lineSpacingMultiplier="1.45"
+                android:padding="@dimen/vs_12"
+                android:textColor="@color/dialog_text_primary"
+                android:textSize="@dimen/ts_24" />
 
+        </androidx.core.widget.NestedScrollView>
+
+    </androidx.constraintlayout.widget.ConstraintLayout>
 </FrameLayout>

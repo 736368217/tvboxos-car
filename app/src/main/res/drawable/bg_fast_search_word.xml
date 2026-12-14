@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape>
+            <corners android:radius="10mm" />
+            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
+            <solid android:color="@color/car_accent_press_fill" />
+        </shape>
+    </item>
     <item android:state_focused="true">
         <shape>
             <corners android:radius="10mm" />
@@ -7,9 +14,17 @@
             <solid android:color="@color/color_6C3D3D3D" />
         </shape>
     </item>
+    <item android:state_selected="true">
+        <shape>
+            <corners android:radius="10mm" />
+            <stroke android:width="2mm" android:color="@color/car_accent_stroke" />
+            <solid android:color="@color/car_accent_fill" />
+        </shape>
+    </item>
     <item>
         <shape>
             <corners android:radius="10mm" />
+            <stroke android:width="1mm" android:color="@color/car_tile_stroke" />
             <solid android:color="@color/color_6C3D3D3D" />
         </shape>
     </item>

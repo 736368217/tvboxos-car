@@ -2,6 +2,7 @@ package com.github.tvbox.osc.ui.dialog;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -9,12 +10,18 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 
 import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.subtitle.widget.SimpleSubtitleView;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.SubtitleHelper;
 
 import org.jetbrains.annotations.NotNull;
 
+import java.util.Locale;
+
 public class SubtitleDialog extends BaseDialog {
+
+    private static final int TEXT_SIZE_STEP = 4;
+    private static final int TIME_DELAY_STEP_MS = 500;
 
     public TextView selectInternal;
     private TextView selectLocal;
@@ -29,7 +36,9 @@ public class SubtitleDialog extends BaseDialog {
     private TextView subtitleStyleTwo;
     private TextView subtitlePositionText;
     private TextView subtitleTimeHint;
+    private TextView closeSubtitle;
     private boolean exoInternalSubtitle;
+    private int currentTimeDelayMs;
 
     private SearchSubtitleListener mSearchSubtitleListener;
     private LocalFileChooserListener mLocalFileChooserListener;
@@ -37,11 +46,22 @@ public class SubtitleDialog extends BaseDialog {
 
     public SubtitleDialog(@NonNull @NotNull Context context) {
         super(context);
-        if (context instanceof Activity) {
-            setOwnerActivity((Activity) context);
+        Activity owner = unwrapActivity(context);
+        if (owner != null) {
+            setOwnerActivity(owner);
         }
+        setCanceledOnTouchOutside(true);
         setContentView(R.layout.dialog_subtitle);
         initView(context);
+    }
+
+    private static Activity unwrapActivity(Context context) {
+        Context cur = context;
+        while (cur instanceof ContextWrapper) {
+            if (cur instanceof Activity) return (Activity) cur;
+            cur = ((ContextWrapper) cur).getBaseContext();
+        }
+        return cur instanceof Activity ? (Activity) cur : null;
     }
 
     private void initView(Context context) {
@@ -58,13 +78,21 @@ public class SubtitleDialog extends BaseDialog {
         subtitleStyleTwo = findViewById(R.id.subtitleStyleTwo);
         subtitlePositionText = findViewById(R.id.subtitlePositionText);
         subtitleTimeHint = findViewById(R.id.subtitleTimeHint);
+        closeSubtitle = findViewById(R.id.closeSubtitle);
+
+        View btnDismiss = findViewById(R.id.btnSubtitleDismiss);
+        if (btnDismiss != null) {
+            btnDismiss.setOnClickListener(v -> dismiss());
+        }
 
         selectLocal.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
                 FastClickCheckUtil.check(view);
                 dismiss();
-                mLocalFileChooserListener.openLocalFileChooserDialog();
+                if (mLocalFileChooserListener != null) {
+                    mLocalFileChooserListener.openLocalFileChooserDialog();
+                }
             }
         });
 
@@ -73,7 +101,9 @@ public class SubtitleDialog extends BaseDialog {
             public void onClick(View view) {
                 FastClickCheckUtil.check(view);
                 dismiss();
-                mSearchSubtitleListener.openSearchSubtitleDialog();
+                if (mSearchSubtitleListener != null) {
+                    mSearchSubtitleListener.openSearchSubtitleDialog();
+                }
             }
         });
 
@@ -87,18 +117,18 @@ public class SubtitleDialog extends BaseDialog {
                     int scale = Math.max(50, SubtitleHelper.getExoSubtitleScale() - 5);
                     subtitleSizeText.setText(scale + "%");
                     SubtitleHelper.setExoSubtitleScale(scale);
-                    mSubtitleViewListener.setSubtitleScale(scale);
+                    if (mSubtitleViewListener != null) {
+                        mSubtitleViewListener.setSubtitleScale(scale);
+                    }
                     return;
                 }
-                String sizeStr = subtitleSizeText.getText().toString();
-                int curSize = Integer.parseInt(sizeStr);
-                curSize -= 2;
-                if (curSize <= 12) {
-                    curSize = 12;
-                }
+                int curSize = SubtitleHelper.getTextSize(getOwnerActivity()) - TEXT_SIZE_STEP;
+                curSize = SubtitleHelper.clampTextSize(curSize);
                 subtitleSizeText.setText(Integer.toString(curSize));
                 SubtitleHelper.setTextSize(curSize);
-                mSubtitleViewListener.setTextSize(curSize);
+                if (mSubtitleViewListener != null) {
+                    mSubtitleViewListener.setTextSize(curSize);
+                }
             }
         });
         subtitleSizePlus.setOnClickListener(new View.OnClickListener() {
@@ -108,65 +138,36 @@ public class SubtitleDialog extends BaseDialog {
                     int scale = Math.min(200, SubtitleHelper.getExoSubtitleScale() + 5);
                     subtitleSizeText.setText(scale + "%");
                     SubtitleHelper.setExoSubtitleScale(scale);
-                    mSubtitleViewListener.setSubtitleScale(scale);
+                    if (mSubtitleViewListener != null) {
+                        mSubtitleViewListener.setSubtitleScale(scale);
+                    }
                     return;
                 }
-                String sizeStr = subtitleSizeText.getText().toString();
-                int curSize = Integer.parseInt(sizeStr);
-                curSize += 2;
-                if (curSize >= 60) {
-                    curSize = 60;
-                }
+                int curSize = SubtitleHelper.getTextSize(getOwnerActivity()) + TEXT_SIZE_STEP;
+                curSize = SubtitleHelper.clampTextSize(curSize);
                 subtitleSizeText.setText(Integer.toString(curSize));
                 SubtitleHelper.setTextSize(curSize);
-                mSubtitleViewListener.setTextSize(curSize);
+                if (mSubtitleViewListener != null) {
+                    mSubtitleViewListener.setTextSize(curSize);
+                }
             }
         });
 
-        int timeDelay = SubtitleHelper.getTimeDelay();
-        String timeStr = "0";
-        if (timeDelay != 0) {
-            double dbTimeDelay = timeDelay/1000;
-            timeStr = Double.toString(dbTimeDelay);
-        }
-        subtitleTimeText.setText(timeStr);
+        currentTimeDelayMs = SubtitleHelper.getTimeDelay();
+        subtitleTimeText.setText(formatDelaySeconds(currentTimeDelayMs));
 
         subtitleTimeMinus.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
                 FastClickCheckUtil.check(view);
-                String timeStr = subtitleTimeText.getText().toString();
-                double time = Float.parseFloat(timeStr);
-                double oneceDelay = -0.5;
-                time += oneceDelay;
-                if (time == 0.0) {
-                    timeStr = "0";
-                } else {
-                    timeStr = Double.toString(time);
-                }
-                subtitleTimeText.setText(timeStr);
-                int mseconds = (int)(oneceDelay*1000);
-                SubtitleHelper.setTimeDelay((int)(time*1000));
-                mSubtitleViewListener.setSubtitleDelay(mseconds);
+                adjustTimeDelay(-TIME_DELAY_STEP_MS);
             }
         });
         subtitleTimePlus.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
                 FastClickCheckUtil.check(view);
-                String timeStr = subtitleTimeText.getText().toString();
-                double time = Float.parseFloat(timeStr);
-                double oneceDelay = 0.5;
-                time += oneceDelay;
-                if (time == 0.0) {
-                    timeStr = "0";
-                } else {
-                    timeStr = Double.toString(time);
-                }
-                subtitleTimeText.setText(timeStr);
-                int mseconds = (int)(oneceDelay*1000);
-                SubtitleHelper.setTimeDelay((int)(time*1000));
-                mSubtitleViewListener.setSubtitleDelay(mseconds);
+                adjustTimeDelay(TIME_DELAY_STEP_MS);
             }
         });
         selectInternal.setOnClickListener(new View.OnClickListener() {
@@ -174,7 +175,9 @@ public class SubtitleDialog extends BaseDialog {
             public void onClick(View view) {
                 FastClickCheckUtil.check(view);
                 dismiss();
-                mSubtitleViewListener.selectInternalSubtitle();
+                if (mSubtitleViewListener != null) {
+                    mSubtitleViewListener.selectInternalSubtitle();
+                }
             }
         });
 
@@ -185,12 +188,16 @@ public class SubtitleDialog extends BaseDialog {
                     float position = Math.min(80.0f, SubtitleHelper.getExoSubtitlePosition() + 0.5f);
                     SubtitleHelper.setExoSubtitlePosition(position);
                     subtitlePositionText.setText(position == 0.0f ? "0" : position + "%");
-                    mSubtitleViewListener.moveSubtitle(position);
+                    if (mSubtitleViewListener != null) {
+                        mSubtitleViewListener.moveSubtitle(position);
+                    }
                     return;
                 }
                 int style = 0;
                 dismiss();
-                mSubtitleViewListener.setTextStyle(style);
+                if (mSubtitleViewListener != null) {
+                    mSubtitleViewListener.setTextStyle(style);
+                }
                 Toast.makeText(getContext(), "设置样式成功", Toast.LENGTH_SHORT).show();
             }
         });
@@ -202,15 +209,87 @@ public class SubtitleDialog extends BaseDialog {
                     float position = Math.max(-80.0f, SubtitleHelper.getExoSubtitlePosition() - 0.5f);
                     SubtitleHelper.setExoSubtitlePosition(position);
                     subtitlePositionText.setText(position == 0.0f ? "0" : position + "%");
-                    mSubtitleViewListener.moveSubtitle(position);
+                    if (mSubtitleViewListener != null) {
+                        mSubtitleViewListener.moveSubtitle(position);
+                    }
                     return;
                 }
                 int style = 1;
                 dismiss();
-                mSubtitleViewListener.setTextStyle(style);
+                if (mSubtitleViewListener != null) {
+                    mSubtitleViewListener.setTextStyle(style);
+                }
                 Toast.makeText(getContext(), "设置样式成功", Toast.LENGTH_SHORT).show();
             }
         });
+
+        if (closeSubtitle != null) {
+            closeSubtitle.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    FastClickCheckUtil.check(view);
+                    if (mSubtitleViewListener != null) {
+                        mSubtitleViewListener.closeSubtitle();
+                    }
+                    hideActiveSubtitleViews();
+                    Toast.makeText(getContext(), "字幕已关闭", Toast.LENGTH_SHORT).show();
+                    dismiss();
+                }
+            });
+        }
+    }
+
+    private void adjustTimeDelay(int deltaMs) {
+        currentTimeDelayMs += deltaMs;
+        subtitleTimeText.setText(formatDelaySeconds(currentTimeDelayMs));
+        SubtitleHelper.setTimeDelay(currentTimeDelayMs);
+        if (mSubtitleViewListener != null) {
+            mSubtitleViewListener.setSubtitleDelay(deltaMs);
+        }
+    }
+
+    private static String formatDelaySeconds(int delayMs) {
+        if (delayMs == 0) {
+            return "0";
+        }
+        double seconds = delayMs / 1000.0;
+        if (delayMs % 1000 == 0) {
+            return String.format(Locale.US, "%d", delayMs / 1000);
+        }
+        return String.format(Locale.US, "%.1f", seconds);
+    }
+
+    private void hideActiveSubtitleViews() {
+        Activity owner = getOwnerActivity();
+        if (owner == null) {
+            owner = unwrapActivity(getContext());
+        }
+        if (owner == null) {
+            return;
+        }
+        View subView = owner.findViewById(R.id.subtitle_view);
+        if (subView != null) {
+            subView.setVisibility(View.GONE);
+            if (subView instanceof SimpleSubtitleView) {
+                SimpleSubtitleView simple = (SimpleSubtitleView) subView;
+                simple.destroy();
+                simple.clearSubtitleCache();
+                simple.isInternal = false;
+            }
+        }
+        View lyricView = owner.findViewById(R.id.lyric_view);
+        if (lyricView != null) {
+            lyricView.setVisibility(View.GONE);
+            if (lyricView instanceof SimpleSubtitleView) {
+                SimpleSubtitleView simple = (SimpleSubtitleView) lyricView;
+                simple.destroy();
+                simple.clearSubtitleCache();
+            }
+        }
+        View exoSubView = owner.findViewById(R.id.exo_subtitle_view);
+        if (exoSubView != null) {
+            exoSubView.setVisibility(View.GONE);
+        }
     }
 
     public void setExoInternalSubtitle(boolean exoInternalSubtitle) {
@@ -260,5 +339,6 @@ public class SubtitleDialog extends BaseDialog {
         void setTextStyle(int style);
         void setSubtitleScale(int scale);
         void moveSubtitle(float offset);
+        default void closeSubtitle() {}
     }
 }

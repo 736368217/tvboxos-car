@@ -51,6 +51,19 @@
     <color name="dialog_text_primary">#FFFFFFFF</color>
     <color name="dialog_text_hint">#80FFFFFF</color>
 
-
-
+    <!-- Car HMI semantic design tokens (B01 2880x1620 d160) -->
+    <color name="car_accent">#02F8E1</color>
+    <color name="car_accent_fill">#2602F8E1</color>
+    <color name="car_accent_press_fill">#4002F8E1</color>
+    <color name="car_accent_stroke">#CC02F8E1</color>
+    <color name="car_text_secondary">#B3FFFFFF</color>
+    <color name="car_text_muted">#99FFFFFF</color>
+    <color name="car_section_header">#CC02F8E1</color>
+    <color name="car_tile_bg">#8C242838</color>
+    <color name="car_tile_stroke">#26FFFFFF</color>
+    <color name="car_control_normal">#CCFFFFFF</color>
+    <color name="car_danger_bg">#D9D93025</color>
+    <color name="car_danger_bg_pressed">#FFE53935</color>
+    <color name="car_danger_stroke">#FFFF8A80</color>
+    <color name="car_play_bg_pressed">#FFFF7A29</color>
 </resources>

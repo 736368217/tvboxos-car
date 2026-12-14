@@ -6,32 +6,30 @@ import com.orhanobut.hawk.Hawk;
 
 public class SubtitleHelper {
 
+    public static final int DEFAULT_TEXT_SIZE = 64;
+    public static final int MIN_TEXT_SIZE = 36;
+    public static final int MAX_TEXT_SIZE = 110;
+
     public static int getSubtitleTextAutoSize(Activity activity) {
-        double screenSqrt = ScreenUtils.getSqrt(activity);
-        int subtitleTextSize = 16;
-        if (screenSqrt > 7.0 && screenSqrt <= 13.0) {
-            subtitleTextSize = 24;
-        } else if (screenSqrt > 13.0 && screenSqrt <= 50.0) {
-            subtitleTextSize = 36;
-        } else if (screenSqrt > 50.0) {
-            subtitleTextSize = 46;
-        }
-        return subtitleTextSize;
+        return DEFAULT_TEXT_SIZE;
     }
 
     public static int getTextSize(Activity activity) {
         int autoSize = getSubtitleTextAutoSize(activity);
         int subtitleConfigSize = Hawk.get(HawkConfig.SUBTITLE_TEXT_SIZE, autoSize);
-        return subtitleConfigSize;
+        return clampTextSize(subtitleConfigSize);
     }
 
     public static void setTextSize(int size) {
-        Hawk.put(HawkConfig.SUBTITLE_TEXT_SIZE, size);
+        Hawk.put(HawkConfig.SUBTITLE_TEXT_SIZE, clampTextSize(size));
+    }
+
+    public static int clampTextSize(int size) {
+        return Math.max(MIN_TEXT_SIZE, Math.min(MAX_TEXT_SIZE, size));
     }
 
     public static int getTimeDelay() {
-        int subtitleConfigTimeDelay = Hawk.get(HawkConfig.SUBTITLE_TIME_DELAY, 0);
-        return subtitleConfigTimeDelay;
+        return Hawk.get(HawkConfig.SUBTITLE_TIME_DELAY, 0);
     }
 
     public static void setTimeDelay(int delay) {

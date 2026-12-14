@@ -1,12 +1,17 @@
 package com.github.tvbox.osc.ui.dialog;
 
 import android.content.Context;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 
 import com.github.tvbox.osc.R;
 
@@ -18,6 +23,7 @@ class SettingSheetDialog extends BaseDialog {
 
     private final TextView title;
     private TextView close;
+    protected final ScrollView scroll;
     protected final LinearLayout rows;
     /** 车机/遥控常把一次按下派发成两次点击，这里做统一防抖，避免一次点击跳两档或连开两个弹窗。 */
     private long lastClickMs;
@@ -30,6 +36,7 @@ class SettingSheetDialog extends BaseDialog {
         setCanceledOnTouchOutside(true);
         title = findViewById(R.id.title);
         title.setText(titleText);
+        scroll = findViewById(R.id.scroll);
         rows = findViewById(R.id.rows);
         close = findViewById(R.id.close);
         close.setOnClickListener(v -> { if (acceptClick()) dismiss(); });
@@ -43,13 +50,69 @@ class SettingSheetDialog extends BaseDialog {
         if (rows != null) rows.removeAllViews();
     }
 
+    /** 重建行列表并保留当前滚动位置，避免切换开关时跳回顶部。 */
+    protected void rebuildRowsPreservingScroll(Runnable builder) {
+        final int savedScrollY = scroll != null ? scroll.getScrollY() : 0;
+        clearRows();
+        if (builder != null) {
+            builder.run();
+        }
+        if (scroll != null && savedScrollY > 0) {
+            scroll.post(() -> {
+                if (scroll != null) {
+                    scroll.scrollTo(0, savedScrollY);
+                }
+            });
+        }
+    }
+
+    /** 添加分组小标题，便于在长设置面板中区分功能模块。 */
+    protected TextView addSectionHeader(String headerTitle) {
+        TextView header = new TextView(getContext());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        int topMargin = rows.getChildCount() > 0
+                ? getContext().getResources().getDimensionPixelSize(R.dimen.vs_18)
+                : getContext().getResources().getDimensionPixelSize(R.dimen.vs_4);
+        int bottomMargin = getContext().getResources().getDimensionPixelSize(R.dimen.vs_4);
+        int sidePadding = getContext().getResources().getDimensionPixelSize(R.dimen.vs_6);
+        lp.topMargin = topMargin;
+        lp.bottomMargin = bottomMargin;
+        header.setLayoutParams(lp);
+        header.setPadding(sidePadding, 0, sidePadding, 0);
+        header.setText(headerTitle);
+        header.setTextColor(ContextCompat.getColor(getContext(), R.color.car_section_header));
+        header.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                getContext().getResources().getDimension(R.dimen.ts_18));
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setFocusable(false);
+        header.setClickable(false);
+        rows.addView(header);
+        return header;
+    }
+
     /** 可点击的设置行：左名称、右当前值。 */
     protected TextView addRow(String name, String value, View.OnClickListener click) {
+        return addRow(name, null, value, click);
+    }
+
+    /** 可点击的设置行：左名称+可选说明副标题、右当前值。 */
+    protected TextView addRow(String name, String description, String value, View.OnClickListener click) {
         LinearLayout row = (LinearLayout) LayoutInflater.from(getContext())
                 .inflate(R.layout.item_dialog_setting_row, rows, false);
         ((TextView) row.findViewById(R.id.name)).setText(name);
+        TextView descView = row.findViewById(R.id.description);
+        if (descView != null) {
+            if (!TextUtils.isEmpty(description)) {
+                descView.setText(description);
+                descView.setVisibility(View.VISIBLE);
+            } else {
+                descView.setVisibility(View.GONE);
+            }
+        }
         TextView valueView = row.findViewById(R.id.value);
-        valueView.setText(value);
+        updateRowValue(valueView, value);
         if (click != null) {
             row.setOnClickListener(v -> {
                 long dt = android.os.SystemClock.uptimeMillis() - shownAtMs;
@@ -67,9 +130,49 @@ class SettingSheetDialog extends BaseDialog {
         rows.addView(row);
         return valueView;
     }
-    /** Compatibility overload for advanced settings that carry a descriptive subtitle. */
-    protected TextView addRow(String name, String description, String value, View.OnClickListener click) {
-        return addRow(name, value, click);
+
+    /** 原地更新行右侧状态文案，并根据开启/关闭语义着青色或次要灰白。 */
+    protected void updateRowValue(TextView valueView, String value) {
+        if (valueView == null) return;
+        String text = value == null ? "" : value;
+        valueView.setText(text);
+        if (isActiveValue(text)) {
+            valueView.setTextColor(ContextCompat.getColor(getContext(), R.color.car_accent));
+            valueView.setTypeface(Typeface.DEFAULT_BOLD);
+        } else if (isMutedValue(text)) {
+            valueView.setTextColor(ContextCompat.getColor(getContext(), R.color.car_text_muted));
+            valueView.setTypeface(Typeface.DEFAULT);
+        } else {
+            valueView.setTextColor(ContextCompat.getColor(getContext(), R.color.dialog_text_primary));
+            valueView.setTypeface(Typeface.DEFAULT);
+        }
+    }
+
+    private static boolean isActiveValue(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        return "已开启".equals(text)
+                || "开启".equals(text)
+                || "已打开".equals(text)
+                || "显示".equals(text)
+                || "是".equals(text)
+                || text.startsWith("已开启")
+                || text.startsWith("录制中")
+                || text.startsWith("已接管");
+    }
+
+    private static boolean isMutedValue(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        return "已关闭".equals(text)
+                || "关闭".equals(text)
+                || "隐藏".equals(text)
+                || "跟随系统".equals(text)
+                || "否".equals(text)
+                || "未开启".equals(text)
+                || "不可用".equals(text)
+                || "未知".equals(text)
+                || text.startsWith("已关闭")
+                || text.startsWith("未开启")
+                || text.startsWith("未授权");
     }
 
     /**
@@ -83,9 +186,10 @@ class SettingSheetDialog extends BaseDialog {
         LinearLayout row = (LinearLayout) LayoutInflater.from(getContext())
                 .inflate(R.layout.item_dialog_setting_row, rows, false);
         TextView nameView = row.findViewById(R.id.name);
-        nameView.setText(selected ? "✓ " + name : name);
         TextView valueView = row.findViewById(R.id.value);
         valueView.setVisibility(View.GONE);
+        OptionRow optionRow = new OptionRow(row, nameView, name);
+        optionRow.setSelected(selected);
         if (click != null) {
             row.setOnClickListener(v -> {
                 long dt = android.os.SystemClock.uptimeMillis() - shownAtMs;
@@ -97,7 +201,7 @@ class SettingSheetDialog extends BaseDialog {
             });
         }
         rows.addView(row);
-        return new OptionRow(row, nameView, name);
+        return optionRow;
     }
 
     /** {@link #addOption} 返回的句柄：用于原地刷新选中态。 */
@@ -113,7 +217,11 @@ class SettingSheetDialog extends BaseDialog {
         }
 
         void setSelected(boolean selected) {
+            row.setSelected(selected);
             name.setText(selected ? "✓ " + label : label);
+            name.setTextColor(ContextCompat.getColor(row.getContext(),
+                    selected ? R.color.car_accent : R.color.dialog_text_primary));
+            name.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
     }
 

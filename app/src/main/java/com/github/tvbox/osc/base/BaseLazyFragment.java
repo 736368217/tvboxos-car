@@ -14,6 +14,7 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 
+import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.callback.EmptyCallback;
 import com.github.tvbox.osc.callback.LoadingCallback;
 import com.kingja.loadsir.callback.Callback;
@@ -250,8 +251,10 @@ public abstract class BaseLazyFragment extends Fragment implements CustomAdapt {
             mLoadService = LoadSir.getDefault().register(view, new Callback.OnReloadListener() {
                 @Override
                 public void onReload(View v) {
+                    onLoadSirReload();
                 }
             });
+            bindEmptyReloadButton();
         }
     }
 
@@ -259,9 +262,24 @@ public abstract class BaseLazyFragment extends Fragment implements CustomAdapt {
         mLoadService = LoadSir.getDefault().register(view, new Callback.OnReloadListener() {
             @Override
             public void onReload(View v) {
+                onLoadSirReload();
             }
         });
+        bindEmptyReloadButton();
     }
+
+    private void bindEmptyReloadButton() {
+        if (mLoadService != null) {
+            mLoadService.setCallBack(EmptyCallback.class, (context, emptyView) -> {
+                View reloadBtn = emptyView.findViewById(R.id.btn_reload);
+                if (reloadBtn != null) {
+                    reloadBtn.setOnClickListener(v -> onLoadSirReload());
+                }
+            });
+        }
+    }
+
+    protected void onLoadSirReload() {}
 
     protected void showLoading() {
         if (mLoadService != null) {
