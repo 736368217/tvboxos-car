@@ -23,4 +23,4 @@
 
 ## 当前状态
 
-2026-12-15：当前已发布 **3.1.0-car.7-r115 / versionCode 87**（代码提交 `d983af7f`，最终包 SHA `f1c46eed…`）。针对手机 5G 热点带宽充足但看番剧下载被单条海外 TCP 连接限速在 ~100–250 KB/s 频繁卡顿的根因，新增 `HlsPrefetchEngine` + `HlsPrefetchDataSource`（6 路独立 HTTP/1.1 并发切片滑动预取、24 MiB 内存上限、慢切片自动竞速对冲、直播/主清单自动旁路）与 `SmartMediaDns`（IPv4 优先、60s 缓存、健康多 IP 轮询与失败节点 60s 冷却），同时修复远端 `spider.jar` 动态注入「弹幕搜索」按钮在播放栏的错位重叠，并将车主真实订阅与「爱动漫」实播强制验收规则写入项目规范。主机回归 36/36 全绿，MuMu 2880×1620 真实订阅「爱动漫」实播验收实测网速提升至 `641 KB/s–1.6 MB/s`（`hits=11 stream=5 miss=0 hedge win=1`）。详见 `car/handover/R115-HLS-PARALLEL-PREFETCH-SMART-DNS-RELEASE.md`。
+2026-12-15：当前已发布 **3.1.0-car.7-r116 / versionCode 88**（代码提交 `363401cc`，最终包 SHA `eeb126ac…`）。基于 12-15 实车行车录音两条语音标记（`18:46` 极轻低语太轻、`18:47` 轻声说话过响），完成 V8.3 音频平滑校准（`SOFT_SPEECH_GATE_DB` 下探至 `-44 dBFS` + 扩宽防叹气斜坡消除 `-38 dBFS` 断崖，同时收温和高速叠加与中频总上限 `13.0 dB` 消除 `-30 dBFS` 尖峰）；全屏播放顶栏恢复默认常显「原始 → 超分/补帧」分辨率与帧率数据，并新增 `VideoSourceFpsEstimator`（容器 `Format.frameRate` + 解码视频帧 PTS 间隔中位数）彻底替代墙钟帧率（卡顿不再误报 3 fps）。主机回归 37/37 全绿，MuMu 2880×1620 真实订阅「爱动漫」实播复核通过。详见 `car/handover/R116-AUDIO-V83-SOURCE-FPS-SR-HUD-RELEASE.md`。

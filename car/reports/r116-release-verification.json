@@ -1,0 +1,50 @@
+{
+  "version": "3.1.0-car.7-r116",
+  "versionCode": 88,
+  "sourceCommit": "363401cc2b8b32df8b05b68984410e682c116a17",
+  "apk": {
+    "bytes": 64914462,
+    "sha256": "eeb126acc66e799332992150ee854a7af626b5cdb8947ae9f874aa730e511cf9",
+    "signerSha256": "2feb63c511cd725795cadc8fa890f9cbc754fe59c0bbfe0787ac33f94f44fa9c"
+  },
+  "hostTests": "ALL_HOST_TESTS_PASS (37/37 suites + javac, including VideoSourceFpsEstimatorHostTest and V8.3 dual-whisper highway checks)",
+  "b01ApkGate": "B01_APK_PASS minSdk=32 abi=arm64-v8a",
+  "device": {
+    "instance": "vm0",
+    "androidVersion": "15",
+    "subscription": "https://raw.githubusercontent.com/736368217/tvbox/refs/heads/123/xiaosa/api.json",
+    "site": "爱动漫 (./js/爱动漫.js?v=3)",
+    "installedSha256": "eeb126acc66e799332992150ee854a7af626b5cdb8947ae9f874aa730e511cf9",
+    "installedVersionCode": 88,
+    "displayGate": "CAR_DISPLAY_PASS",
+    "realPlaybackVerification": {
+      "topBarHudDefaultVisible": "1920 X 1080 + 片源 60 fps visible by default under fullscreen title bar without tapping 参数",
+      "sourceFpsMethod": "Format.frameRate priority + VideoSourceFpsEstimator PTS delta median (immune to buffering stalls)",
+      "audioGainV83": "23 live CarAudioGain samples verified with zero crashes",
+      "visualControlBarAudit": "Full-window 2880x1620 screenshots verified: zero clipping/overlap"
+    },
+    "runtimeLogcat": "0 crashes, 0 FATAL, 0 ANR, 0 VerifyError",
+    "cleanup": {
+      "displayRestored": true,
+      "leaseReleased": true
+    },
+    "boundary": "MuMu API 35 is a functional proxy; real B01 (API 32) V8.3 subjective highway listening and SR/MEMC output rendering await real-car OTA confirmation."
+  },
+  "r2": {
+    "latest": "https://dl.736.de5.net/tvboxos-car-2880/latest.json",
+    "history": "https://dl.736.de5.net/tvboxos-car-2880/history/3.1.0-car.7-r116.json",
+    "apk": "https://dl.736.de5.net/tvboxos-car-2880/TVBox-Original-Feature-3.1.0-car.7-r116.apk",
+    "bytes": 64914462,
+    "sha256": "eeb126acc66e799332992150ee854a7af626b5cdb8947ae9f874aa730e511cf9",
+    "publishedAt": "2026-12-15T13:03:15Z",
+    "readback": "latest.json version/versionCode/size/sha256 + HEAD 200 Content-Length=64914462 verified"
+  },
+  "github": {
+    "release": "https://github.com/736368217/tvboxos-car-2880/releases/tag/v3.1.0-car.7-r116",
+    "asset": "TVBox-Original-Feature-3.1.0-car.7-r116.apk",
+    "sidecar": "TVBox-Original-Feature-3.1.0-car.7-r116.apk.sha256",
+    "bytes": 64914462,
+    "digest": "sha256:eeb126acc66e799332992150ee854a7af626b5cdb8947ae9f874aa730e511cf9",
+    "readback": "gh release view digest and size verified"
+  }
+}
