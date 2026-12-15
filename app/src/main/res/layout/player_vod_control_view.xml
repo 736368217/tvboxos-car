@@ -94,7 +94,7 @@
                     tools:visibility="visible" />
             </LinearLayout>
 
-            <!-- Collapsible verbose telemetry row (expanded via stats chip) -->
+            <!-- Always-visible SR / MEMC before -> after telemetry row in fullscreen top bar -->
             <LinearLayout
                 android:id="@+id/tv_stats_detail_row"
                 android:layout_width="wrap_content"
@@ -102,8 +102,7 @@
                 android:layout_marginTop="@dimen/vs_8"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:visibility="gone"
-                tools:visibility="visible">
+                android:visibility="visible">
 
                 <TextView
                     android:id="@+id/tv_videosize"

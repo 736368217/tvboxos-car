@@ -356,14 +356,44 @@ public final class AudioDynamicsHostTest {
             float highAdapt = p.v8NoiseAdapt();
             double liftDb = highwayDb - parkedDb;
             check(highAdapt > 0.95f, "V8 noise adapt converges near 1.0 at -52 dBFS: " + highAdapt);
-            check(liftDb >= 2.8 && liftDb <= 4.8,
-                    "highway road noise lifts centered 1 kHz vocal cleanly (+2.8..+4.8 dB): lift=" + liftDb);
+            check(liftDb >= 1.8 && liftDb <= 3.2,
+                    "highway road noise lifts centered 1 kHz vocal smoothly (+1.8..+3.2 dB): lift=" + liftDb);
 
-            // 2b. Highway 2.4 kHz presence boost adds extra clarity over 1 kHz (even net of K-weighting).
+            // 2b. Highway 2.4 kHz presence boost adds gentle consonant clarity over 1 kHz without harshness.
             short[] vocal2k4 = toneFreq(48000, 2, 100, .0631, 2400.0);
             double high2k4Db = db(settle(p, vocal2k4, 25), 0);
-            check(high2k4Db > highwayDb + 0.8,
+            check(high2k4Db > highwayDb + 0.3,
                     "highway 2.4 kHz presence lifts consonants above 1 kHz: 1k=" + highwayDb + " 2.4k=" + high2k4Db);
+
+            // 2c. 2026-12-15 real-car dual-whisper calibration under highway noise (-53 dBFS):
+            // - Ultra-soft centered murmur (-42 dBFS) gets clear vocal lift above wide ambience (fixes "太轻了").
+            // - Soft breathy whisper (-30 dBFS) stays restrained and softer than normal speech (fixes "轻声太响了").
+            AudioGainProcessor pHwy = AudioGainProcessor.create();
+            pHwy.setMode(Mode.CAR_DIALOGUE_V8);
+            pHwy.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+            pHwy.flush();
+            AudioGainProcessor.updateCabinNoiseFloorDb(-53.0f);
+            short[] normalHwy = toneFreq(48000, 2, 100, .0891, 1000.0); // -24 dBFS
+            short[] softHwy = toneFreq(48000, 2, 100, .0447, 1000.0);   // -30 dBFS
+            short[] murmurHwy = toneFreq(48000, 2, 100, .0112, 1000.0); // -42 dBFS
+            double normHwyOut = db(settle(pHwy, normalHwy, 300), 0);
+            double softHwyOut = db(settle(pHwy, softHwy, 35), 0);
+            double softHwyGain = softHwyOut - db(softHwy, 0);
+            double murmurHwyOut = db(settle(pHwy, murmurHwy, 35), 0);
+            AudioGainProcessor pHwyAmb = AudioGainProcessor.create();
+            pHwyAmb.setMode(Mode.CAR_DIALOGUE_V8);
+            pHwyAmb.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+            pHwyAmb.flush();
+            settle(pHwyAmb, normalHwy, 300);
+            short[] murmurAmb = toneFreq(48000, 2, 100, .0112, 1000.0);
+            for (int i = 0; i < murmurAmb.length; i += 2) murmurAmb[i + 1] = (short) -murmurAmb[i];
+            double murmurAmbOut = db(settle(pHwyAmb, murmurAmb, 35), 0);
+            check(murmurHwyOut > murmurAmbOut + 2.0,
+                    "V8.3 lifts -42 dBFS centered murmur above wide ambient on highway: murmur=" + murmurHwyOut
+                            + " amb=" + murmurAmbOut);
+            check(softHwyGain <= 13.2 && normHwyOut - softHwyOut >= 2.5,
+                    "V8.3 restrains -30 dBFS whisper on highway: gain=" + softHwyGain
+                            + " sepFromNormal=" + (normHwyOut - softHwyOut));
 
             // Ceiling still strictly enforced at 500% gain under full highway adaptation.
             p.setGain(5f);

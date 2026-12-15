@@ -56,6 +56,8 @@ public class ExoPlayer extends ExoMediaPlayer {
     private volatile float audioGain = 1f;
     private volatile Mode audioProcessingMode = Mode.CAR_DIALOGUE_V8;
     private final ArrayList<xyz.doikki.videoplayer.exo.AudioGainProcessor> audioGainProcessors = new ArrayList<>();
+    private final xyz.doikki.videoplayer.exo.VideoSourceFpsEstimator sourceFpsEstimator =
+            new xyz.doikki.videoplayer.exo.VideoSourceFpsEstimator();
     private OnCuesListener onCuesListener;
     private boolean defaultSubtitleTrackSelected;
     private boolean defaultSubtitleTrackSelectionClosed;
@@ -263,6 +265,10 @@ public class ExoPlayer extends ExoMediaPlayer {
         audioGain = com.github.tvbox.osc.car.VolumeBoostMath.clampGain(readVolumePercent() / 100f);
         audioProcessingMode = com.github.tvbox.osc.car.CarEnhance.audioProcessingMode();
         super.initPlayer();
+        sourceFpsEstimator.reset();
+        mInternalPlayer.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+                sourceFpsEstimator.onFramePresentationTimeUs(
+                        presentationTimeUs, format != null ? format.frameRate : Format.NO_VALUE));
         bufferingHandler = new Handler(mInternalPlayer.getApplicationLooper());
         mInternalPlayer.addListener(new Player.Listener() {
             @Override
@@ -309,6 +315,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public synchronized void setDataSource(String path, Map<String, String> headers) {
         resetBufferingRecovery();
+        sourceFpsEstimator.reset();
         xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().reset();
         defaultSubtitleTrackSelected = false;
         defaultSubtitleTrackSelectionClosed = false;
@@ -389,12 +396,14 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public void reset() {
         resetBufferingRecovery();
+        sourceFpsEstimator.reset();
         super.reset();
     }
 
     @Override
     public void release() {
         resetBufferingRecovery();
+        sourceFpsEstimator.reset();
         clearAudioGainProcessors();
         onCuesListener = null;
         super.release();
@@ -467,6 +476,10 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     public float getVideoFrameRate() {
+        float measured = sourceFpsEstimator.getFrameRate();
+        if (measured > 0f && !Float.isNaN(measured)) {
+            return measured;
+        }
         try {
             if (trackSelector == null) return 0f;
             MappingTrackSelector.MappedTrackInfo mappedInfo = trackSelector.getCurrentMappedTrackInfo();
@@ -480,12 +493,19 @@ public class ExoPlayer extends ExoMediaPlayer {
                     for (int trackIndex = 0; trackIndex < group.length; trackIndex++) {
                         Format format = group.getFormat(trackIndex);
                         if (format == null || format.frameRate <= 0f || Float.isNaN(format.frameRate)) continue;
-                        if (isCurrentTrackSelected(format, C.TRACK_TYPE_VIDEO)) return format.frameRate;
+                        if (isCurrentTrackSelected(format, C.TRACK_TYPE_VIDEO)) {
+                            sourceFpsEstimator.onDeclaredFrameRate(format.frameRate);
+                            return sourceFpsEstimator.getFrameRate();
+                        }
                         fallback = Math.max(fallback, format.frameRate);
                     }
                 }
             }
-            return fallback;
+            if (fallback > 0f) {
+                sourceFpsEstimator.onDeclaredFrameRate(fallback);
+                return sourceFpsEstimator.getFrameRate();
+            }
+            return 0f;
         } catch (Throwable ignored) {
             return 0f;
         }

@@ -470,16 +470,18 @@ public class VodController extends BaseController {
     }
 
     private void applyStatsExpandedVisibility() {
-        boolean show = !previewMode && mStatsExpanded && isBottomVisible();
+        boolean showTopDetails = !previewMode && isBottomVisible();
+        boolean showSysUsage = showTopDetails && mStatsExpanded;
         if (mStatsChip != null) {
             mStatsChip.setSelected(mStatsExpanded);
             mStatsChip.setTextColor(Color.WHITE);
         }
+        // 全屏顶栏默认显示「原始 → 超分」分辨率与「片源 → 输出」帧率，不折叠隐藏。
         if (mStatsDetailRow != null) {
-            mStatsDetailRow.setVisibility(show ? VISIBLE : GONE);
+            mStatsDetailRow.setVisibility(showTopDetails ? VISIBLE : GONE);
         }
         if (mSysUsageRightTop != null) {
-            if (!show) {
+            if (!showSysUsage) {
                 mSysUsageRightTop.setVisibility(GONE);
             } else {
                 int[] usage = SystemUsage.sample(getContext());
@@ -616,14 +618,15 @@ public class VodController extends BaseController {
 
     private void updateFrameRateDisplay() {
         if (mVideoFrameRate == null) return;
-        float source = mCarVideoView == null ? 0f : mCarVideoView.getRendererSourceFrameRate();
+        // 片源帧率仅读取流元数据/帧 PTS 间隔中位数，绝不用 GL 墙钟到达率替代（防卡顿显示 3 fps）。
+        float source = mCarVideoView == null ? 0f : mCarVideoView.getSourceFrameRate();
         float output = mCarVideoView == null ? 0f : mCarVideoView.getRendererOutputFrameRate();
-        if (!isUsableFrameRate(source) && mCarVideoView != null) {
-            source = mCarVideoView.getSourceFrameRate();
+        if (isUsableFrameRate(output)) {
+            mVideoFrameRate.setText("片源 " + formatFrameRate(source) + " fps → 输出 "
+                    + formatFrameRate(output) + " fps");
+        } else {
+            mVideoFrameRate.setText("片源 " + formatFrameRate(source) + " fps");
         }
-        // Output submissions are a renderer diagnostic. Never copy source FPS into it.
-        mVideoFrameRate.setText("片源 " + formatFrameRate(source) + " fps · 输出 "
-                + formatFrameRate(output) + " fps");
         mVideoFrameRate.setVisibility(previewMode ? GONE : VISIBLE);
     }
 
@@ -792,9 +795,8 @@ public class VodController extends BaseController {
         addStat(rows, "线程数", threads >= 0 ? String.valueOf(threads) : null);
         addStat(rows, "开机时长", SystemUsage.uptime());
         if (mCarVideoView != null) {
-            float source = mCarVideoView.getRendererSourceFrameRate();
+            float source = mCarVideoView.getSourceFrameRate();
             float output = mCarVideoView.getRendererOutputFrameRate();
-            if (!isUsableFrameRate(source)) source = mCarVideoView.getSourceFrameRate();
             addStat(rows, "片源帧率", isUsableFrameRate(source) ? formatFrameRate(source) + " fps" : null);
             addStat(rows, "输出帧率", isUsableFrameRate(output) ? formatFrameRate(output) + " fps" : null);
             addStat(rows, "渲染器", mCarVideoView.hasEnhancedRenderer() ? "GL 增强" : "原生");
