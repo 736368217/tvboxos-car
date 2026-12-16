@@ -325,6 +325,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void onPlayerError(PlaybackException error) {
         Log.e("Tvbox-runtime", "echo-Exo player error: " + currentPlayPath, error);
+        if (isNetworkIoError(error)) {
+            mMediaSourceHelper.onNetworkFailure(currentPlayPath);
+        }
         if (retryAsHls(error)) {
             return;
         }
@@ -340,6 +343,11 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (!isParsingError(error)) {
             return false;
         }
+        // Already an HLS URL suffering a network timeout/IO failure must NOT loop retryAsHls
+        // (which caused an 89s mid-playback freeze in r116); let error handling/line switch recover.
+        if (isNetworkIoError(error) && looksLikeHlsUrl(currentPlayPath)) {
+            return false;
+        }
         mRetriedAsHls = true;
         Log.i("Tvbox-runtime", "echo-Exo retry as HLS: " + currentPlayPath);
         mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, copyHeaders(currentHeaders));
@@ -349,6 +357,33 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mInternalPlayer.prepare();
         mInternalPlayer.setPlayWhenReady(true);
         return true;
+    }
+
+    private static boolean isNetworkIoError(PlaybackException error) {
+        if (error == null) return false;
+        int code = error.errorCode;
+        if (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+            return true;
+        }
+        Throwable cause = error.getCause();
+        while (cause != null) {
+            if (cause instanceof java.net.SocketTimeoutException
+                    || cause instanceof java.net.ConnectException
+                    || cause instanceof java.net.UnknownHostException
+                    || cause instanceof com.google.android.exoplayer2.upstream.HttpDataSource.HttpDataSourceException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
+    }
+
+    private static boolean looksLikeHlsUrl(String path) {
+        if (path == null) return false;
+        String lower = path.toLowerCase();
+        return lower.contains(".m3u8") || lower.contains("m3u8") || lower.contains("type=hls")
+                || lower.contains("format=hls");
     }
 
     private boolean isParsingError(PlaybackException error) {

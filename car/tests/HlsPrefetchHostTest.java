@@ -105,6 +105,14 @@ public final class HlsPrefetchHostTest {
                 "HlsPrefetchEngine must support straggler hedging");
         check(dns.contains("FAILURE_COOLDOWN_MS") && dns.contains("Inet4Address"),
                 "SmartMediaDns must prefer IPv4 and apply failure cooldown");
+        check(dns.contains("isFakeIp") && dns.contains("fallbackResolver"),
+                "SmartMediaDns must detect 198.18.0.0/15 Fake-IPs and support direct DoH fallback");
+        check(engine.contains("CONSECUTIVE_FAILURE_BREAKER") && engine.contains("ThreadPoolExecutor"),
+                "HlsPrefetchEngine must use dynamic bounded pool and consecutive failure circuit breaker");
+        check(player.contains("isNetworkIoError") && player.contains("onNetworkFailure"),
+                "ExoMediaPlayer must flush connections and avoid retryAsHls loop on HLS network timeout");
+        check(okGo.contains("createDirectDohFallbackDns") && okGo.contains("setSmartMediaDns(smartMediaDns)"),
+                "OkGoHelper must wire direct IP-bootstrap DoH fallback into SmartMediaDns");
 
         if (failures.isEmpty()) {
             System.out.println("HlsPrefetchHostTest PASS (" + checks + " checks)");

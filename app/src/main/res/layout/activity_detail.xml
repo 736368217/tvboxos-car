@@ -28,13 +28,18 @@
                 android:layout_marginLeft="@dimen/vs_10"
                 android:background="@drawable/shape_detail_thumb_bg">
 
-                <ImageView
-                    android:id="@+id/ivThumb"
+                <com.github.tvbox.osc.ui.tv.widget.RoundedPosterLayout
                     android:layout_width="@dimen/vs_230"
                     android:layout_height="@dimen/vs_300"
                     android:layout_gravity="center_horizontal"
-                    android:layout_marginTop="@dimen/vs_10"
-                    android:scaleType="centerCrop" />
+                    android:layout_marginTop="@dimen/vs_10">
+
+                    <ImageView
+                        android:id="@+id/ivThumb"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:scaleType="centerCrop" />
+                </com.github.tvbox.osc.ui.tv.widget.RoundedPosterLayout>
             </FrameLayout>
 
             <View

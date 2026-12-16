@@ -35,6 +35,20 @@ public final class AudioDynamicsHostTest {
         }
         return pcm;
     }
+    /** Synthesizes a 3-harmonic centered voice signal normalized to the same RMS as a single sine of {@code amplitude}. */
+    private static short[] harmonicVoice(int rate, int channels, int ms, double amplitude,
+            double f1, double w1, double f2, double w2, double f3, double w3) {
+        double rmsScale = Math.sqrt(w1 * w1 + w2 * w2 + w3 * w3);
+        short[] pcm = new short[rate * ms / 1000 * channels];
+        for (int f = 0; f < pcm.length / channels; f++) {
+            double s = (w1 * Math.sin(2 * Math.PI * f1 * f / rate)
+                    + w2 * Math.sin(2 * Math.PI * f2 * f / rate)
+                    + w3 * Math.sin(2 * Math.PI * f3 * f / rate)) / rmsScale;
+            short v = (short) Math.round(32767 * amplitude * s);
+            Arrays.fill(pcm, f * channels, (f + 1) * channels, v);
+        }
+        return pcm;
+    }
     private static short[] run(AudioGainProcessor p, short[] pcm) {
         ByteBuffer input = ByteBuffer.allocateDirect(pcm.length * 2).order(ByteOrder.nativeOrder());
         input.asShortBuffer().put(pcm);
@@ -359,11 +373,42 @@ public final class AudioDynamicsHostTest {
             check(liftDb >= 1.8 && liftDb <= 3.2,
                     "highway road noise lifts centered 1 kHz vocal smoothly (+1.8..+3.2 dB): lift=" + liftDb);
 
-            // 2b. Highway 2.4 kHz presence boost adds gentle consonant clarity over 1 kHz without harshness.
+            // 2b. Highway 2.4 kHz presence stays balanced with 1 kHz (within +-1.0 dB) so consonants stay crisp
+            // without making high-pitched female voices jump harshly above warm male voices.
             short[] vocal2k4 = toneFreq(48000, 2, 100, .0631, 2400.0);
-            double high2k4Db = db(settle(p, vocal2k4, 25), 0);
-            check(high2k4Db > highwayDb + 0.3,
-                    "highway 2.4 kHz presence lifts consonants above 1 kHz: 1k=" + highwayDb + " 2.4k=" + high2k4Db);
+            double burst2k4Db = db(settle(p, vocal2k4, 2), 0);
+            check(Math.abs(burst2k4Db - highwayDb) <= 1.0,
+                    "highway 2.4 kHz stays balanced with 1 kHz (+-1.0 dB): 1k=" + highwayDb + " 2.4k=" + burst2k4Db);
+
+            // 2b-male. r117 V8.4 Male vs Female Vocal Parity under highway noise (-53 dBFS):
+            // Deep male voice (150 Hz fundamental + 300 Hz + 600 Hz) must receive comparable gain to female
+            // voice (320 Hz + 960 Hz + 2400 Hz) and must NEVER drop or attenuate on quiet male lines.
+            short[] maleNormal = harmonicVoice(48000, 2, 100, .0708, 150.0, 0.55, 300.0, 0.30, 600.0, 0.15);   // ~-26 dBFS
+            short[] maleQuiet = harmonicVoice(48000, 2, 100, .0251, 150.0, 0.55, 300.0, 0.30, 600.0, 0.15);    // ~-35 dBFS
+            short[] femaleNormal = harmonicVoice(48000, 2, 100, .0708, 320.0, 0.50, 960.0, 0.35, 2400.0, 0.15);
+            short[] femaleQuiet = harmonicVoice(48000, 2, 100, .0251, 320.0, 0.50, 960.0, 0.35, 2400.0, 0.15);
+
+            AudioGainProcessor pPair = AudioGainProcessor.create();
+            pPair.setMode(Mode.CAR_DIALOGUE_V8);
+            pPair.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+            pPair.flush();
+            AudioGainProcessor.updateCabinNoiseFloorDb(-53.0f);
+            double femNormOut = db(settle(pPair, femaleNormal, 300), 0);
+            double maleNormOut = db(settle(pPair, maleNormal, 40), 0);
+            double femQuietOut = db(settle(pPair, femaleQuiet, 40), 0);
+            double maleQuietOut = db(settle(pPair, maleQuiet, 40), 0);
+            double maleQuietGain = maleQuietOut - db(maleQuiet, 0);
+            double normGap = Math.abs(femNormOut - maleNormOut);
+            double quietGap = Math.abs(femQuietOut - maleQuietOut);
+            check(maleQuietGain >= 4.0,
+                    "V8.4 quiet deep male voice gets clear lift on highway (>= +4 dB): gain=" + maleQuietGain);
+            check(normGap <= 2.2,
+                    "V8.4 male vs female normal parity (<= 2.2 dB): female=" + femNormOut + " male=" + maleNormOut + " gap=" + normGap);
+            check(quietGap <= 2.2,
+                    "V8.4 male vs female quiet parity (<= 2.2 dB): female=" + femQuietOut + " male=" + maleQuietOut + " gap=" + quietGap);
+            System.out.printf(Locale.ROOT,
+                    "V8.4 male/female parity: norm fem=%.2f male=%.2f (gap=%.2f dB) | quiet fem=%.2f male=%.2f (gap=%.2f dB, maleGain=+%.2f dB)%n",
+                    femNormOut, maleNormOut, normGap, femQuietOut, maleQuietOut, quietGap, maleQuietGain);
 
             // 2c. 2026-12-15 real-car dual-whisper calibration under highway noise (-53 dBFS):
             // - Ultra-soft centered murmur (-42 dBFS) gets clear vocal lift above wide ambience (fixes "太轻了").

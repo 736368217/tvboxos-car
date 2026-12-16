@@ -809,6 +809,28 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
         findViewById(R.id.llIjkCachePlay).setOnClickListener((view -> onClickIjkCachePlay(view)));
         findViewById(R.id.llClearCache).setOnClickListener((view -> onClickClearCache(view)));
+        View exitAppBtn = findViewById(R.id.llExitApp);
+        if (exitAppBtn != null) {
+            exitAppBtn.setOnClickListener(view -> onClickExitApp(view));
+        }
+    }
+
+    private void onClickExitApp(View v) {
+        FastClickCheckUtil.check(v);
+        try {
+            com.github.tvbox.osc.diag.DiagLog.event("user_exit_app");
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (mActivity != null) {
+                mActivity.finishAffinity();
+            }
+        } catch (Throwable ignored) {
+        }
+        new Handler().postDelayed(() -> {
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(0);
+        }, 120);
     }
 
     private void restartAppAfterConfigChanged() {

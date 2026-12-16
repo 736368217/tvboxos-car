@@ -88,8 +88,10 @@ public final class AppUpdate {
     private static final String R2_PROJECT = "tvboxos-car-2880";
     private static final String R2_HOST = R2Manifest.ALLOWED_HOST;
     private static final String R2_MANIFEST = R2_BASE + R2_PROJECT + "/latest.json";
-    /** 自动检查的最小间隔；启动检查受它节流。 */
-    private static final long AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L;
+    /** 同一次进程生命周期内的自动检查最小间隔（30 分钟）；每次冷启动都会立即检查一次。 */
+    private static final long AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000L;
+    private static volatile boolean sStartupAutoChecked = false;
+    private static volatile long sLastProcessCheckMs = 0L;
     private static final int TIMEOUT_MS = 15000;
     /** 进度回调节流。 */
     private static final long PROGRESS_INTERVAL_MS = 250L;
@@ -167,16 +169,19 @@ public final class AppUpdate {
 
     // ---------------- 节流 ----------------
 
-    /** 启动时的静默检查是否该跑（距上次检查不足间隔就跳过）。 */
+    /** 启动时的静默检查是否该跑：每次冷启动立即检查一次，同进程内 30 分钟节流。 */
     public static boolean shouldAutoCheck() {
         if (!Hawk.get(HawkConfig.UPDATE_AUTO_CHECK, true)) return false;
-        long last = Hawk.get(HawkConfig.UPDATE_LAST_CHECK, 0L);
+        if (!sStartupAutoChecked) return true;
         long now = System.currentTimeMillis();
-        return now - last >= AUTO_CHECK_INTERVAL_MS;
+        return now - sLastProcessCheckMs >= AUTO_CHECK_INTERVAL_MS;
     }
 
     public static void markChecked() {
-        Hawk.put(HawkConfig.UPDATE_LAST_CHECK, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        sStartupAutoChecked = true;
+        sLastProcessCheckMs = now;
+        Hawk.put(HawkConfig.UPDATE_LAST_CHECK, now);
     }
 
     /** 记住最近一次成功的检查结果，供设置页在无网络时也能显示状态。 */

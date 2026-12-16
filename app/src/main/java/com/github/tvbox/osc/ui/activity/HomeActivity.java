@@ -175,12 +175,11 @@ public class HomeActivity extends BaseActivity {
     }
 
     /**
-     * 启动后延迟几秒静默检查更新：先让首页把数据拉起来，也避免刚进页面就弹窗。
-     * 节流（6 小时）与「正在播放/页面没焦点就跳过」分别在 AppUpdate、UpdateDialog 里判定。
+     * 启动后立即发起静默检查更新（800ms 让首帧先完成渲染，不再等 5 秒、也不受 6 小时跨进程节流阻塞）。
      */
     private void scheduleUpdateCheck() {
         mHandler.removeCallbacks(autoUpdateCheckRunnable);
-        mHandler.postDelayed(autoUpdateCheckRunnable, 5000);
+        mHandler.postDelayed(autoUpdateCheckRunnable, 800);
     }
 
     private void initView() {

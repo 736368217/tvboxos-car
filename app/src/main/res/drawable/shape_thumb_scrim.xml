@@ -8,6 +8,6 @@
         android:startColor="#F2000000"
         android:type="linear" />
     <corners
-        android:bottomLeftRadius="@dimen/vs_10"
-        android:bottomRightRadius="@dimen/vs_10" />
+        android:bottomLeftRadius="9mm"
+        android:bottomRightRadius="9mm" />
 </shape>

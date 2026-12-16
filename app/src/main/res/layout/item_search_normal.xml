@@ -6,7 +6,7 @@
     android:focusable="true"
     android:padding="@dimen/vs_1">
 
-    <FrameLayout
+    <com.github.tvbox.osc.ui.tv.widget.RoundedPosterLayout
         android:layout_width="@dimen/vs_214"
         android:layout_height="@dimen/vs_300">
 
@@ -83,5 +83,5 @@
                 android:textColor="@android:color/white"
                 android:textSize="@dimen/ts_22" />
         </LinearLayout>
-    </FrameLayout>
+    </com.github.tvbox.osc.ui.tv.widget.RoundedPosterLayout>
 </FrameLayout>

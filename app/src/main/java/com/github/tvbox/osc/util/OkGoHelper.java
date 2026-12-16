@@ -94,8 +94,9 @@ public class OkGoHelper {
         }
         builder.addInterceptor(loggingInterceptor);
 
-        // 车机蜂窝基站切换时快速发现半死连接（8s 建连 / 10s 读超时），交由 HlsErrorHandlingPolicy 500ms 重试。
-        builder.connectTimeout(8, TimeUnit.SECONDS);
+        // 车机蜂窝基站切换 / Clash Fake-IP 失效时快速发现半死连接（4s 建连 / 10s 读超时）：
+        // 4s 建连失败后立即触发 SmartMediaDns 直连 DoH 兜底并在 PlayFragment 8s 换线窗口内自动自愈。
+        builder.connectTimeout(4, TimeUnit.SECONDS);
         builder.readTimeout(10, TimeUnit.SECONDS);
         builder.writeTimeout(10, TimeUnit.SECONDS);
         builder.retryOnConnectionFailure(true);
@@ -113,7 +114,10 @@ public class OkGoHelper {
 
 //        builder.dns(dnsOverHttps);
         xyz.doikki.videoplayer.exo.SmartMediaDns smartMediaDns =
-                new xyz.doikki.videoplayer.exo.SmartMediaDns(new CustomDns());
+                new xyz.doikki.videoplayer.exo.SmartMediaDns(
+                        new CustomDns(),
+                        createDirectDohFallbackDns(),
+                        System::currentTimeMillis);
         builder.dns(smartMediaDns);
         builder.eventListenerFactory(smartMediaDns.createEventListenerFactory());
         ItvClient = builder.build();
@@ -127,7 +131,7 @@ public class OkGoHelper {
                 .protocols(Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
                 .connectionPool(new okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
                 .dispatcher(prefetchDispatcher)
-                .connectTimeout(6, TimeUnit.SECONDS)
+                .connectTimeout(4, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .build();
@@ -135,6 +139,75 @@ public class OkGoHelper {
         ExoMediaSourceHelper helper = ExoMediaSourceHelper.getInstance(App.getInstance());
         helper.setOkClient(ItvClient);
         helper.setPrefetchClient(prefetchClient);
+        helper.setSmartMediaDns(smartMediaDns);
+    }
+
+    /**
+     * Direct IP-bootstrap DoH fallback (AliDNS 223.5.5.5 + DNSPod 119.29.29.29) used ONLY when
+     * SmartMediaDns detects a dead Fake-IP (198.18.0.0/15) or all system-DNS IPs failing.
+     */
+    private static Dns createDirectDohFallbackDns() {
+        OkHttpClient.Builder dohBuilder = new OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .writeTimeout(3, TimeUnit.SECONDS);
+        try {
+            setOkHttpSsl(dohBuilder);
+        } catch (Throwable ignored) {
+        }
+        final OkHttpClient dohHttp = dohBuilder.build();
+        final String[] endpoints = new String[] {
+                "https://223.5.5.5/resolve?type=A&name=",
+                "http://119.29.29.29/d?dn="
+        };
+        return hostname -> {
+            List<InetAddress> out = new ArrayList<>();
+            for (String ep : endpoints) {
+                try {
+                    okhttp3.Request req = new okhttp3.Request.Builder()
+                            .url(ep + java.net.URLEncoder.encode(hostname, "UTF-8"))
+                            .header("Accept", "application/dns-json")
+                            .build();
+                    try (okhttp3.Response resp = dohHttp.newCall(req).execute()) {
+                        if (!resp.isSuccessful() || resp.body() == null) continue;
+                        String body = resp.body().string().trim();
+                        if (body.startsWith("{")) {
+                            JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
+                            JsonArray answers = obj.has("Answer") ? obj.getAsJsonArray("Answer") : null;
+                            if (answers != null) {
+                                for (int i = 0; i < answers.size(); i++) {
+                                    JsonObject ans = answers.get(i).getAsJsonObject();
+                                    int type = ans.has("type") ? ans.get("type").getAsInt() : 0;
+                                    String data = ans.has("data") ? ans.get("data").getAsString().trim() : "";
+                                    if (type == 1 && !data.isEmpty() && !xyz.doikki.videoplayer.exo.SmartMediaDns.isFakeIpString(data)) {
+                                        out.add(InetAddress.getByName(data));
+                                    }
+                                }
+                            }
+                        } else if (!body.isEmpty()) {
+                            for (String token : body.split(";")) {
+                                String ip = token.trim();
+                                if (!ip.isEmpty() && ip.indexOf('.') > 0
+                                        && !xyz.doikki.videoplayer.exo.SmartMediaDns.isFakeIpString(ip)) {
+                                    out.add(InetAddress.getByName(ip));
+                                }
+                            }
+                        }
+                        if (!out.isEmpty()) return out;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            throw new UnknownHostException("Direct DoH fallback failed for " + hostname);
+        };
+    }
+
+    /** Flushes media connection pools & SmartMediaDns cache (called on manual refresh / recovery). */
+    public static void evictMediaConnections(String uriOrHost) {
+        try {
+            ExoMediaSourceHelper.getInstance(App.getInstance()).onNetworkFailure(uriOrHost);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static DnsOverHttps dnsOverHttps = null;

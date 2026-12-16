@@ -37,6 +37,7 @@ public final class ExoMediaSourceHelper {
     private volatile OkHttpClient mPrefetchClient;
     private volatile OkHttpClient mFallbackClient;
     private volatile OkHttpClient mFallbackPrefetchClient;
+    private volatile SmartMediaDns mSmartMediaDns;
     private final Object mPrefetchLock = new Object();
     private HlsPrefetchEngine mActivePrefetchEngine;
 
@@ -62,6 +63,40 @@ public final class ExoMediaSourceHelper {
     /** Dedicated HTTP/1.1 multi-connection client for parallel HLS segment prefetching. */
     public void setPrefetchClient(OkHttpClient client) {
         mPrefetchClient = client;
+    }
+
+    /** Registers the shared SmartMediaDns so stall/refresh recovery can evict stale Fake-IP/DNS entries. */
+    public void setSmartMediaDns(SmartMediaDns dns) {
+        mSmartMediaDns = dns;
+    }
+
+    /**
+     * Flushes dead/half-open media connections and evicts stale DNS for the given URL's host
+     * (or all hosts if {@code uri} is null). Called on network timeout, stall recovery, and manual refresh.
+     */
+    public void onNetworkFailure(String uri) {
+        String host = null;
+        if (!TextUtils.isEmpty(uri)) {
+            try {
+                host = Uri.parse(uri).getHost();
+            } catch (Throwable ignored) {}
+        }
+        SmartMediaDns dns = mSmartMediaDns;
+        if (dns != null) {
+            dns.evictHost(host);
+        }
+        evictClientPool(mClient);
+        evictClientPool(mPrefetchClient);
+        evictClientPool(mFallbackClient);
+        evictClientPool(mFallbackPrefetchClient);
+        Log.i("HlsPrefetch", "network recovery flush host=" + (host != null ? host : "*"));
+    }
+
+    private static void evictClientPool(OkHttpClient client) {
+        if (client == null) return;
+        try {
+            client.connectionPool().evictAll();
+        } catch (Throwable ignored) {}
     }
 
     /** Closes and frees any active HLS prefetch session (called on reset/release/new source). */
@@ -112,6 +147,7 @@ public final class ExoMediaSourceHelper {
                     getOrCreatePrefetchClient(),
                     bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes, System.currentTimeMillis()),
                     msg -> Log.i("HlsPrefetch", msg));
+            engine.setNetworkStallListener(this::onNetworkFailure);
             synchronized (mPrefetchLock) {
                 if (mActivePrefetchEngine != null) {
                     mActivePrefetchEngine.close();

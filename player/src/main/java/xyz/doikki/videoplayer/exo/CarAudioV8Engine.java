@@ -35,12 +35,14 @@ import java.util.Arrays;
 final class CarAudioV8Engine {
 
     private static final float CEILING = CarAudioDynamicsEngine.SAMPLE_PEAK_CEILING;
-    // r116 V8.3 smooth monotonic car vocal curve (calibrated from 2026-12-15 real-car voice markings):
-    // - Lower SOFT_SPEECH_GATE_DB (-44 dBFS with strict centered vocal ratios) + wider anti-sigh taper
-    //   (16 dB knee / 9 dB span) removes the -38 dBFS cliff so ultra-soft whispers remain audible on highway.
-    // - Gentler slope (0.30) and restrained highway stacking (+1.6 dB target, +0.8 dB midLocal,
-    //   +0.7 dB M/S, +1.4 dB 2.4 kHz, 13.0 dB total mid cap) removes the -30 dBFS +16 dB hump so
-    //   breathy whispers stay intimate and never jump out harshly.
+    // r117 V8.4 broadband male-safe vocal calibration (calibrated from 2026-12-16 real-car voice markings):
+    // - Lower LR2 low/mid crossover from 250 Hz -> 110 Hz so deep male vocal fundamentals (110–250 Hz)
+    //   stay INSIDE midBuf and receive the exact same vocal leveling, M/S center focus, and soft-speech
+    //   detection as female voices (only <110 Hz sub-bass/rumble stays in lowBuf).
+    // - Reduce highway <110 Hz rumble trim (2.5 -> 1.2 dB) and 2.4 kHz presence tilt (1.4 -> 0.7 dB),
+    //   and relax SOFT_VOCAL_RATIO_MIN (0.44 -> 0.40) so quiet deep male lines are never attenuated or
+    //   buried behind bright female voices.
+    private static final float LOW_MID_CROSSOVER_HZ = 110.0f;
     private static final float TARGET_DB = -20.0f;
     private static final float MAX_PROG_BOOST_DB = 11.0f;
     private static final float MAX_PROG_CUT_DB = 6.0f;
@@ -49,8 +51,8 @@ final class CarAudioV8Engine {
     private static final float SOFT_SPEECH_GATE_DB = -44.0f;
     private static final float VOCAL_RATIO_MIN = 0.35f;
     private static final float CENTER_RATIO_MIN = 0.55f;
-    private static final float SOFT_VOCAL_RATIO_MIN = 0.44f;
-    private static final float SOFT_CENTER_RATIO_MIN = 0.65f;
+    private static final float SOFT_VOCAL_RATIO_MIN = 0.40f;
+    private static final float SOFT_CENTER_RATIO_MIN = 0.62f;
     private static final float PROG_BOOTSTRAP_MS = 3000f;
     private static final float PROG_FAST_MS = 1200f;
     private static final float PROG_ATTACK_MS = 18000f;
@@ -66,17 +68,17 @@ final class CarAudioV8Engine {
     private static final float ANTI_SIGH_BELOW_TARGET_DB = 16.0f;
     private static final float ANTI_SIGH_TAPER_SPAN_DB = 9.0f;
     private static final float MAX_MID_SIDE_LIFT_DB = 1.5f;
-    // Phase 2 cabin-noise adaptation (calibrated from 2026-12-07..15 B01 50-250 Hz floor:
-    // parked -79..-66 dBFS, city -64..-59 dBFS, highway -58..-50 dBFS; balanced so neither normal
-    // speech nor -30 dBFS soft whispers jump harshly while -42 dBFS murmurs remain intelligible).
+    // Phase 2 cabin-noise adaptation (calibrated from 2026-12-07..16 B01 50-250 Hz floor:
+    // parked -79..-66 dBFS, city -64..-59 dBFS, highway -58..-50 dBFS; balanced across both
+    // male 110-250 Hz fundamentals and female 250-3500 Hz voices).
     private static final float NOISE_FLOOR_QUIET_DB = -64.0f;
     private static final float NOISE_FLOOR_HIGH_DB = -52.0f;
     private static final float NOISE_ADAPT_TARGET_LIFT_DB = 1.6f;     // -20.0 -> -18.4 dBFS restrained highway lift
     private static final float NOISE_ADAPT_MID_SIDE_LIFT_DB = 0.7f;   // 1.5 -> 2.2 dB center clarity in highway noise
     private static final float NOISE_ADAPT_MID_LOCAL_LIFT_DB = 0.8f;  // +3.2 -> +4.0 dB max quiet-dialogue boost on highway
     private static final float NOISE_ADAPT_BOOST_HEADROOM_DB = 1.5f;  // prog 11.0->12.5, midCap 11.5->13.0
-    private static final float NOISE_ADAPT_LOW_CUT_DB = 2.5f;         // trim <250 Hz rumble on highway to free vocal headroom
-    private static final float NOISE_ADAPT_PRESENCE_DB = 1.4f;        // 2.4 kHz gentle consonant clarity on highway (0 dB parked)
+    private static final float NOISE_ADAPT_LOW_CUT_DB = 1.2f;         // gentle <110 Hz sub-bass trim only (never cuts male voice body)
+    private static final float NOISE_ADAPT_PRESENCE_DB = 0.7f;        // mild 2.4 kHz consonant clarity without tilting female > male
     private static final float NOISE_ADAPT_ATTACK_MS = 8000f;         // faster 8 s ramp onto highway
     private static final float NOISE_ADAPT_RELEASE_MS = 15000f;       // smooth 15 s decay at stops
     private static final int LOOKAHEAD_MS = 15;
@@ -232,7 +234,7 @@ final class CarAudioV8Engine {
         presence2k4.reset();
 
         designKWeighting(rate);
-        designLr2(250.0, rate, lp250, hp250);
+        designLr2(LOW_MID_CROSSOVER_HZ, rate, lp250, hp250);
         designLr2(Math.min(3500.0, rate * 0.42), rate, lp3500, hp3500);
         designPresencePeak(2400.0, 1.1, 0.0, rate, presence2k4);
         lastPresenceGainDb = 0f;
@@ -456,8 +458,8 @@ final class CarAudioV8Engine {
         float hNorm = highDbRaw + progMakeupDb;
 
         envLowDb = follow(envLowDb, lNorm, ms, lNorm > envLowDb ? 80f : 400f);
-        // Under highway road noise, gently trim <250 Hz rumble (-2.5 dB) to free peak headroom for vocals.
-        float lowLocalDb = -Math.min(7.0f, Math.max(0f, envLowDb - (-17.5f)) * 0.55f)
+        // Under highway road noise, gently trim <110 Hz sub-bass rumble (-1.2 dB) without touching male vocals.
+        float lowLocalDb = -Math.min(7.0f, Math.max(0f, envLowDb - (-16.0f)) * 0.55f)
                 - NOISE_ADAPT_LOW_CUT_DB * noiseAdapt;
 
         // Faster vocal-band upward envelope (140 ms attack / 450 ms release) so short soft sentences

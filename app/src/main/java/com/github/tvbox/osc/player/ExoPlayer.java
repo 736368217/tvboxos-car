@@ -73,7 +73,10 @@ public class ExoPlayer extends ExoMediaPlayer {
             if (!shouldCheckBuffering()) return;
             long position = mInternalPlayer.getCurrentPosition();
             long bufferedPosition = mInternalPlayer.getBufferedPosition();
-            if (position != bufferingPosition || bufferedPosition >= bufferingBufferedPosition + MEANINGFUL_BUFFER_ADVANCE_MS) {
+            long speedKBps = xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L;
+            if (position != bufferingPosition
+                    || bufferedPosition >= bufferingBufferedPosition + MEANINGFUL_BUFFER_ADVANCE_MS
+                    || (mInternalPlayer.isLoading() && speedKBps >= 32L)) {
                 scheduleBufferingCheck();
                 return;
             }
@@ -81,7 +84,7 @@ public class ExoPlayer extends ExoMediaPlayer {
                     + ", buffered=" + bufferedPosition + ", loading=" + mInternalPlayer.isLoading()
                     + ", speed=" + mInternalPlayer.getPlaybackParameters().speed
                     + ", totalBuffered=" + mInternalPlayer.getTotalBufferedDuration()
-                    + ", exoSpeedKBps=" + (xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L)
+                    + ", exoSpeedKBps=" + speedKBps
                     + ", recoveryAttempted=" + bufferingRecoveryAttempted
                     + ", recoveryReadyPosition=" + bufferingRecoveryReadyPosition);
             logBufferingDecoders("stalled");
@@ -92,10 +95,21 @@ public class ExoPlayer extends ExoMediaPlayer {
                 return;
             }
             bufferingRecoveryAttempted = true;
-            // 同一次持续卡死只重载一次；确认恢复播放后，后续独立卡顿可以再次恢复。
+            // 同一次持续卡死只重载一次；先清掉死连接池与陈旧 Fake-IP/DNS，并重建新的 MediaSource
+            //（避免复用已被熔断或关闭的旧 HlsPrefetchEngine），确认恢复播放后后续独立卡顿可再次恢复。
+            mMediaSourceHelper.onNetworkFailure(currentPlayPath);
+            if (currentPlayPath != null) {
+                mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath, currentHeaders);
+            }
             mInternalPlayer.setMediaSource(mMediaSource, position);
             mInternalPlayer.prepare();
             mInternalPlayer.setPlayWhenReady(true);
+            bufferingPosition = position;
+            bufferingBufferedPosition = position;
+            if (bufferingHandler != null) {
+                bufferingHandler.removeCallbacks(bufferingTimeout);
+                bufferingHandler.postDelayed(bufferingTimeout, BUFFERING_TIMEOUT_MS + 5_000L);
+            }
         }
     };
 

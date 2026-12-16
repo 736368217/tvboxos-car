@@ -563,7 +563,12 @@ public class VodController extends BaseController {
      */
     private void applyDiagnosticsVisibility() {
         int visibility = previewMode ? GONE : VISIBLE;
-        if (mVideoSize != null) mVideoSize.setVisibility(visibility);
+        if (mVideoSize != null) {
+            mVideoSize.setVisibility(visibility);
+            if (!previewMode && mControlWrapper != null) {
+                mVideoSize.setText(buildVideoSizeText(mControlWrapper.getVideoSize()));
+            }
+        }
         if (mVideoFrameRate != null) mVideoFrameRate.setVisibility(visibility);
         if (previewMode && mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
         if (previewMode && mStatsDetailRow != null) mStatsDetailRow.setVisibility(GONE);
@@ -914,13 +919,44 @@ public class VodController extends BaseController {
         mTopRoot2 = findViewById(R.id.tv_top_r_container);
         mPlayBtnGroup = findViewById(R.id.play_btn_group);
         if (mPlayBtnGroup != null) {
-            // 远端 spider.jar 可能动态向 play_btn_group 注入按钮（如「弹幕搜索」），
-            // 这里统一对齐高度、居中、内边距与间距，避免与「更多…」错位重叠。
+            // 远端 spider.jar 可能动态向 play_btn_group 注入「弹幕搜索」等按钮：
+            // 1. 凡包含「弹幕」字样的注入按钮一律隐藏并移除（用户明确要求删除「弹幕搜索」）；
+            // 2. 其他合法注入按钮保持车机 44mm 胶囊样式。
             mPlayBtnGroup.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener() {
+                private boolean isDanmakuInjected(View view) {
+                    if (!(view instanceof TextView)) return false;
+                    CharSequence cs = ((TextView) view).getText();
+                    return cs != null && cs.toString().contains("弹幕");
+                }
+
+                private void removeDanmakuChild(View parent, View child) {
+                    child.setVisibility(GONE);
+                    child.setFocusable(false);
+                    child.setClickable(false);
+                    if (parent instanceof android.view.ViewGroup) {
+                        parent.post(() -> {
+                            try {
+                                ((android.view.ViewGroup) parent).removeView(child);
+                            } catch (Throwable ignored) {
+                            }
+                        });
+                    }
+                }
+
                 @Override
                 public void onChildViewAdded(View parent, View child) {
                     if (child instanceof TextView) {
                         TextView tv = (TextView) child;
+                        if (isDanmakuInjected(tv)) {
+                            removeDanmakuChild(parent, tv);
+                            return;
+                        }
+                        // 部分远端 spider 先 addView 再 setText("弹幕搜索")，延后一帧再校验一次
+                        tv.post(() -> {
+                            if (isDanmakuInjected(tv)) {
+                                removeDanmakuChild(parent, tv);
+                            }
+                        });
                         int h = AutoSizeUtils.mm2px(getContext(), 44);
                         int padX = getResources().getDimensionPixelSize(R.dimen.vs_18);
                         int gap = getResources().getDimensionPixelSize(R.dimen.vs_10);
@@ -1254,6 +1290,7 @@ public class VodController extends BaseController {
         mPlayrefresh.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
+                com.github.tvbox.osc.util.OkGoHelper.evictMediaConnections(null);
                 listener.replay(false);
                 hideBottom();
             }

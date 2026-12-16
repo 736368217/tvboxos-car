@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -50,6 +52,10 @@ public final class HlsPrefetchEngine {
 
     public interface ByteListener {
         void onNetworkBytes(int bytes);
+    }
+
+    public interface NetworkStallListener {
+        void onNetworkStall(String failedUrl);
     }
 
     /** Progressive-streaming segment buffer shared between background downloader and ExoPlayer reader. */
@@ -256,17 +262,32 @@ public final class HlsPrefetchEngine {
         }
     }
 
-    private static final ExecutorService SHARED_POOL = Executors.newFixedThreadPool(
-            DEFAULT_MAX_WORKERS + 2,
-            new ThreadFactory() {
-                private final AtomicInteger seq = new AtomicInteger(1);
-                @Override
-                public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "hls-prefetch-" + seq.getAndIncrement());
-                    t.setDaemon(true);
-                    return t;
-                }
-            });
+    // Dynamic bounded thread pool with headroom so stuck socketConnect() threads from a closed
+    // session can never starve a newly opened HLS prefetch session (fixes r116 8-thread exhaustion).
+    private static final ExecutorService SHARED_POOL = createSharedPool();
+
+    private static ExecutorService createSharedPool() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                4,
+                24,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(64),
+                new ThreadFactory() {
+                    private final AtomicInteger seq = new AtomicInteger(1);
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "hls-prefetch-" + seq.getAndIncrement());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new ThreadPoolExecutor.DiscardPolicy());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    private static final int CONSECUTIVE_FAILURE_BREAKER = 3;
 
     private final OkHttpClient client;
     private final int windowAhead;
@@ -277,9 +298,11 @@ public final class HlsPrefetchEngine {
     private final long hedgeMinBps;
     private final ByteListener byteListener;
     private final Logger logger;
+    private volatile NetworkStallListener networkStallListener;
 
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicInteger inFlightWorkers = new AtomicInteger(0);
+    private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
     private final AtomicLong cachedBytes = new AtomicLong(0L);
     private final AtomicInteger currentIndex = new AtomicInteger(-1);
 
@@ -405,9 +428,17 @@ public final class HlsPrefetchEngine {
         return entry;
     }
 
+    public void setNetworkStallListener(NetworkStallListener listener) {
+        this.networkStallListener = listener;
+    }
+
+    public boolean isCircuitOpen() {
+        return consecutiveFailures.get() >= CONSECUTIVE_FAILURE_BREAKER;
+    }
+
     /** Called periodically while ExoPlayer is blocked waiting on the current segment. */
     public void maybeHedge(SegmentEntry entry) {
-        if (entry == null || closed.get()) return;
+        if (entry == null || closed.get() || isCircuitOpen()) return;
         if (!entry.shouldLaunchHedge(System.currentTimeMillis(), hedgeAfterMs, hedgeStallMs, hedgeMinBps)) {
             return;
         }
@@ -448,7 +479,7 @@ public final class HlsPrefetchEngine {
     public long getCachedBytes() { return Math.max(0L, cachedBytes.get()); }
 
     private void scheduleWindow(int anchorIdx) {
-        if (closed.get()) return;
+        if (closed.get() || isCircuitOpen()) return;
         List<String> list = this.segments;
         if (list.isEmpty()) return;
         int end = Math.min(list.size() - 1, anchorIdx + windowAhead);
@@ -530,6 +561,7 @@ public final class HlsPrefetchEngine {
             while (!closed.get() && !entry.isFailedOrCancelled() && !entry.isCompleted()
                     && (n = in.read(buf)) != -1) {
                 if (n > 0) {
+                    consecutiveFailures.set(0);
                     if (byteListener != null) {
                         byteListener.onNetworkBytes(n);
                     }
@@ -541,11 +573,22 @@ public final class HlsPrefetchEngine {
                 }
             }
             if (!closed.get() && !entry.isFailedOrCancelled() && !entry.isCompleted()) {
+                consecutiveFailures.set(0);
                 entry.markComplete();
             }
         } catch (IOException e) {
             if (!entry.isCompleted()) {
                 entry.fail(e);
+                if (!closed.get()) {
+                    int fails = consecutiveFailures.incrementAndGet();
+                    if (fails == CONSECUTIVE_FAILURE_BREAKER) {
+                        log("circuit open after " + fails + " consecutive failures url=" + entry.url);
+                        NetworkStallListener l = this.networkStallListener;
+                        if (l != null) {
+                            try { l.onNetworkStall(entry.url); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
             }
         } finally {
             entry.primaryCall = null;
