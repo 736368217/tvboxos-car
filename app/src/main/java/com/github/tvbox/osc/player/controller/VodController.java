@@ -297,22 +297,38 @@ public class VodController extends BaseController {
     };
 
     private static final java.util.concurrent.ExecutorService SYS_USAGE_EXECUTOR =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "vod-sys-usage");
+                t.setDaemon(true);
+                return t;
+            });
     private final java.util.concurrent.atomic.AtomicBoolean mSysUsageSampling =
             new java.util.concurrent.atomic.AtomicBoolean(false);
+    @SuppressLint("SimpleDateFormat")
+    private final SimpleDateFormat mClockFormat = new SimpleDateFormat("HH:mm", Locale.US);
+    private final Date mClockDate = new Date();
+    private String mLastClockText = "";
+    private String mLastSpeedText = "";
+    private String mLastVideoSizeText = "";
 
     private final Runnable myRunnable2 = new Runnable() {
         @SuppressLint("SetTextI18n")
         @Override
         public void run() {
-            Date date = new Date();
-            @SuppressLint("SimpleDateFormat") SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm");
-            mPlayPauseTime.setText(timeFormat.format(date));
+            mClockDate.setTime(System.currentTimeMillis());
+            String clockText = mClockFormat.format(mClockDate);
+            if (!clockText.equals(mLastClockText)) {
+                mLastClockText = clockText;
+                mPlayPauseTime.setText(clockText);
+            }
             long mSpeed = mControlWrapper == null ? 0L : mControlWrapper.getTcpSpeed();
             // 右上角显示真实字节速率（KB/s、MB/s），不再换算成 bps。
             String speedText = PlayerHelper.getDisplaySpeedBytes(mSpeed, true);
-            mPlayLoadNetSpeedRightTop.setText(speedText);
-            net_play_speed.setText(speedText);
+            if (!speedText.equals(mLastSpeedText)) {
+                mLastSpeedText = speedText;
+                mPlayLoadNetSpeedRightTop.setText(speedText);
+                net_play_speed.setText(speedText);
+            }
             if (mIsBufferingState && !previewMode) {
                 if (mBufferingHud != null) mBufferingHud.setVisibility(VISIBLE);
                 if (mPlayLoadNetSpeed != null) {
@@ -327,7 +343,11 @@ public class VodController extends BaseController {
             }
             // 小窗预览不刷新诊断文本：宽度不够，会互相压字并盖住字幕。
             if (mControlWrapper != null) {
-                if (!previewMode) mVideoSize.setText(buildVideoSizeText(mControlWrapper.getVideoSize()));
+                String videoSizeText = previewMode ? null : buildVideoSizeText(mControlWrapper.getVideoSize());
+                if (videoSizeText != null && !videoSizeText.equals(mLastVideoSizeText)) {
+                    mLastVideoSizeText = videoSizeText;
+                    if (!previewMode) mVideoSize.setText(videoSizeText);
+                }
             }
             if (mSysUsageRightTop != null && !previewMode && mStatsExpanded && isBottomVisible()) {
                 if (mSysUsageSampling.compareAndSet(false, true)) {

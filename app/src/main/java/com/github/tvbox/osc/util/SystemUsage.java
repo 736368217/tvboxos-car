@@ -115,20 +115,25 @@ public final class SystemUsage {
     }
 
     private static long lastAppCpuMs = -1L;
+    private static long lastAppWallMs = -1L;
 
-    /** 本进程 CPU 占用 0-100（相对全部核心）；首次调用无基准返回 -1。 */
+    /** 本进程 CPU 占用 0-100（相对全部核心，按真实采样间隔归一化）；首次调用无基准返回 -1。 */
     public static int appCpuPercent() {
         try {
-            long now = android.os.Process.getElapsedCpuTime();
-            long previous = lastAppCpuMs;
-            lastAppCpuMs = now;
-            if (previous < 0L) return -1;
-            long delta = now - previous;
-            if (delta < 0L) return -1;
+            long nowCpu = android.os.Process.getElapsedCpuTime();
+            long nowWall = android.os.SystemClock.elapsedRealtime();
+            long previousCpu = lastAppCpuMs;
+            long previousWall = lastAppWallMs;
+            lastAppCpuMs = nowCpu;
+            lastAppWallMs = nowWall;
+            if (previousCpu < 0L || previousWall < 0L) return -1;
+            long deltaCpu = nowCpu - previousCpu;
+            long deltaWall = nowWall - previousWall;
+            if (deltaCpu < 0L || deltaWall <= 0L) return -1;
             int cores = Runtime.getRuntime().availableProcessors();
             if (cores <= 0) cores = 1;
-            long window = 1000L * cores;
-            return (int) Math.max(0L, Math.min(100L, Math.round(delta * 100d / window)));
+            long window = deltaWall * cores;
+            return (int) Math.max(0L, Math.min(100L, Math.round(deltaCpu * 100d / window)));
         } catch (Throwable error) {
             return -1;
         }

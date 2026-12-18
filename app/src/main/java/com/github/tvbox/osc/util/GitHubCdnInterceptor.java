@@ -35,7 +35,7 @@ public final class GitHubCdnInterceptor implements Interceptor {
     private final GitHubCdn policy;
     private static boolean initialized;
     private static final String TAG = "GitHubCdn";
-    private static final int CONNECT_MS = 2500, READ_MS = 5000, DIRECT_CONNECT_MS = 2500;
+    private static final int CONNECT_MS = 2500, READ_MS = 5000, DIRECT_CONNECT_MS = 2500, DIRECT_READ_MS = 6000;
 
     public GitHubCdnInterceptor() { this(GitHubCdn.shared()); }
     public GitHubCdnInterceptor(GitHubCdn policy) { this.policy = policy; }
@@ -108,6 +108,9 @@ public final class GitHubCdnInterceptor implements Interceptor {
                     }
                 } else {
                     transport = chain.withConnectTimeout(bound(chain.connectTimeoutMillis(), DIRECT_CONNECT_MS), TimeUnit.MILLISECONDS);
+                    if (!streaming) {
+                        transport = transport.withReadTimeout(bound(chain.readTimeoutMillis(), DIRECT_READ_MS), TimeUnit.MILLISECONDS);
+                    }
                 }
                 response = transport.proceed(request);
                 if (mirror) {

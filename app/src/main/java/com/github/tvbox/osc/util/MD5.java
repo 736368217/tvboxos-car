@@ -72,30 +72,21 @@ public class MD5 {
     }
 
     public static String getFileMd5(File f) {
-        StringBuffer sb = new StringBuffer("");
-        try {
+        StringBuilder sb = new StringBuilder(32);
+        try (FileInputStream fis = new FileInputStream(f)) {
             MessageDigest md = MessageDigest.getInstance("MD5");
-            byte[] buffer = new byte[4096];
-            FileInputStream fis = new FileInputStream(f);
-            int len = 0;
+            byte[] buffer = new byte[16384];
+            int len;
             while ((len = fis.read(buffer)) != -1) {
                 md.update(buffer, 0, len);
             }
-            fis.close();
-            byte b[] = md.digest();
-            int d;
-            for (int i = 0; i < b.length; i++) {
-                d = b[i];
-                if (d < 0) {
-                    d = b[i] & 0xff;
-                }
-                if (d < 16)
-                    sb.append("0");
+            byte[] b = md.digest();
+            for (byte value : b) {
+                int d = value & 0xff;
+                if (d < 16) sb.append('0');
                 sb.append(Integer.toHexString(d));
             }
-        } catch (NoSuchAlgorithmException e) {
-            e.printStackTrace();
-        } catch (IOException e) {
+        } catch (NoSuchAlgorithmException | IOException e) {
             e.printStackTrace();
         }
         return sb.toString();

@@ -14,51 +14,59 @@ import java.util.HashMap;
 
 public class EpgUtil {
 
-    private static JsonObject epgDoc = null;
-    private static HashMap<String, JsonObject> epgHashMap = new HashMap<>();
+    private static volatile boolean loaded = false;
+    private static volatile HashMap<String, JsonObject> epgHashMap = new HashMap<>();
 
+    /** 懒加载：仅在进入直播 EPG 查询时才解析 108 KB epg_data.json，避免冷启动阻塞主线程。 */
     public static void init() {
-        if(epgDoc != null)
-            return;
-        try {
-            AssetManager assetManager = App.getInstance().getAssets(); //获得assets资源管理器（assets中的文件无法直接访问，可以使用AssetManager访问）
-            InputStreamReader inputStreamReader = new InputStreamReader(assetManager.open("epg_data.json"),"UTF-8"); //使用IO流读取json文件内容
-            BufferedReader br = new BufferedReader(inputStreamReader);//使用字符高效流
-            String line;
-            StringBuilder builder = new StringBuilder();
-            while ((line = br.readLine())!=null){
-                builder.append(line);
-            }
-            br.close();
-            inputStreamReader.close();
-            if(!builder.toString().isEmpty()){
-                epgDoc =  new Gson().fromJson(builder.toString(), (Type)JsonObject.class);// 从builder中读取了json中的数据。
-                for (JsonElement opt : epgDoc.get("epgs").getAsJsonArray()) {
-                    JsonObject obj = (JsonObject) opt;
-                    String name = obj.get("name").getAsString().trim();
-                    String[] names  = name.split(",");
-                    for (String string : names) {
-                        epgHashMap.put(string,obj);
+        ensureLoaded();
+    }
+
+    private static void ensureLoaded() {
+        if (loaded) return;
+        synchronized (EpgUtil.class) {
+            if (loaded) return;
+            HashMap<String, JsonObject> map = new HashMap<>();
+            try (InputStreamReader inputStreamReader = new InputStreamReader(
+                    App.getInstance().getAssets().open("epg_data.json"), "UTF-8");
+                 BufferedReader br = new BufferedReader(inputStreamReader)) {
+                StringBuilder builder = new StringBuilder(112 * 1024);
+                String line;
+                while ((line = br.readLine()) != null) {
+                    builder.append(line);
+                }
+                if (builder.length() > 0) {
+                    JsonObject epgDoc = new Gson().fromJson(builder.toString(), (Type) JsonObject.class);
+                    if (epgDoc != null && epgDoc.has("epgs")) {
+                        for (JsonElement opt : epgDoc.get("epgs").getAsJsonArray()) {
+                            JsonObject obj = (JsonObject) opt;
+                            String name = obj.get("name").getAsString().trim();
+                            for (String string : name.split(",")) {
+                                map.put(string, obj);
+                            }
+                        }
                     }
                 }
-                return;
+            } catch (IOException e) {
+                e.printStackTrace();
             }
-
-        } catch (IOException e) {
-            e.printStackTrace();
+            epgHashMap = map;
+            loaded = true;
         }
     }
 
     public static String[] getEpgInfo(String channelName) {
+        if (channelName == null || channelName.isEmpty()) return null;
+        ensureLoaded();
         try {
-            if(epgHashMap.containsKey(channelName)){
-                JsonObject obj = epgHashMap.get(channelName);
+            JsonObject obj = epgHashMap.get(channelName);
+            if (obj != null) {
                 return new String[] {
                         obj.get("logo").getAsString(),
                         obj.get("epgid").getAsString()
                 };
             }
-        }catch (Exception ex) {
+        } catch (Exception ex) {
             ex.printStackTrace();
         }
         return null;

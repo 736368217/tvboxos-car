@@ -130,11 +130,11 @@ public class OkGoHelper {
         // 独立 HTTP/1.1 多连接池供 HLS 并发切片预取使用：
         // 避免 HTTP/2 将并发切片复用到单条 TCP 上触发海外 CDN 单连接限速（~100-250 KB/s）。
         okhttp3.Dispatcher prefetchDispatcher = new okhttp3.Dispatcher();
-        prefetchDispatcher.setMaxRequests(16);
-        prefetchDispatcher.setMaxRequestsPerHost(8);
+        prefetchDispatcher.setMaxRequests(24);
+        prefetchDispatcher.setMaxRequestsPerHost(12);
         OkHttpClient prefetchClient = ItvClient.newBuilder()
                 .protocols(Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
-                .connectionPool(new okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
+                .connectionPool(new okhttp3.ConnectionPool(12, 2, TimeUnit.MINUTES))
                 .dispatcher(prefetchDispatcher)
                 .connectTimeout(4, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)

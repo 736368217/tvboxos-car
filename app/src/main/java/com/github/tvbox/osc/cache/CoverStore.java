@@ -55,6 +55,13 @@ public final class CoverStore {
     private static final java.util.Map<String, Long> RETRY_BACKOFF =
             java.util.Collections.synchronizedMap(new java.util.HashMap<>());
     private static final long RETRY_BACKOFF_MS = 60_000L;
+    /** 域名级短熔断：同一失效/屏蔽图床域名（如 fffgood.com）连续失败后 5 分钟内不再反复建连超时。 */
+    private static final java.util.Map<String, Integer> HOST_FAILURES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, Long> HOST_BACKOFF_UNTIL =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int HOST_FAIL_THRESHOLD = 3;
+    private static final long HOST_BACKOFF_MS = 5 * 60_000L;
     private static final AtomicBoolean TRIMMING = new AtomicBoolean(false);
     /** r74：自愈与下载/读取互斥，避免同一文件被并发改写。 */
     private static final Object FILE_LOCK = new Object();
@@ -335,11 +342,14 @@ public final class CoverStore {
             }
             Long blockedUntil = RETRY_BACKOFF.get(name2);
             if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) return;
+            String picHost = extractHost(pic);
+            if (isHostBlocked(picHost)) return;
             if (!IN_FLIGHT.add(name2)) return;
             boolean cached = false;
             try {
                 download(app, pic, target);
                 cached = true;
+                recordHostSuccess(picHost);
                 if (contentTarget != null && !contentTarget.exists() && target.exists()) {
                     try {
                         synchronized (FILE_LOCK) {
@@ -354,6 +364,7 @@ public final class CoverStore {
                 Log.w(TAG, "cache failed " + shortUrl(pic) + " : " + error.getClass().getSimpleName()
                         + (error.getMessage() == null ? "" : (": " + error.getMessage())));
                 RETRY_BACKOFF.put(name2, System.currentTimeMillis() + RETRY_BACKOFF_MS);
+                recordHostFailure(picHost);
             } finally {
                 IN_FLIGHT.remove(name2);
                 if (cached) RETRY_BACKOFF.remove(name2);
@@ -481,6 +492,42 @@ public final class CoverStore {
             }
         }
         Log.i(TAG, "cleared " + removed + " files");
+    }
+
+    private static String extractHost(String pic) {
+        String clean = CoverKey.normalize(pic);
+        if (clean.isEmpty()) return null;
+        try {
+            String host = java.net.URI.create(clean).getHost();
+            return host == null ? null : host.toLowerCase(java.util.Locale.ROOT);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isHostBlocked(String host) {
+        if (host == null || host.isEmpty()) return false;
+        Long until = HOST_BACKOFF_UNTIL.get(host);
+        if (until == null) return false;
+        if (System.currentTimeMillis() < until) return true;
+        HOST_BACKOFF_UNTIL.remove(host);
+        HOST_FAILURES.remove(host);
+        return false;
+    }
+
+    private static void recordHostSuccess(String host) {
+        if (host == null || host.isEmpty()) return;
+        HOST_FAILURES.remove(host);
+        HOST_BACKOFF_UNTIL.remove(host);
+    }
+
+    private static void recordHostFailure(String host) {
+        if (host == null || host.isEmpty()) return;
+        int fails = HOST_FAILURES.merge(host, 1, Integer::sum);
+        if (fails >= HOST_FAIL_THRESHOLD) {
+            HOST_BACKOFF_UNTIL.put(host, System.currentTimeMillis() + HOST_BACKOFF_MS);
+            Log.w(TAG, "host cooldown 5m host=" + host + " fails=" + fails);
+        }
     }
 
     private static String shortUrl(String url) {

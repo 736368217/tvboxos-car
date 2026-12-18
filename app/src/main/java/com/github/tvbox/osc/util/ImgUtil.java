@@ -51,6 +51,7 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
 
 public class ImgUtil {
     private static final LruCache<String, Drawable> drawableCache = new LruCache<>(96);
+    private static final Gson SHARED_GSON = new Gson();
     public static int defaultWidth = 244;
     public static int defaultHeight = 320;
 
@@ -181,11 +182,18 @@ public class ImgUtil {
         }
         RequestManager rm = glideFor(view);
         if (rm == null) return;
+        // 若 ImageView 已在硬件圆角容器 RoundedPosterLayout 中，免去 Glide CPU 像素级 RoundedCorners 重绘，
+        // 并允许 RGB_565 解码（显存减半、列表滑动更流畅）。
+        boolean hwClipped = view.getParent() instanceof com.github.tvbox.osc.ui.tv.widget.RoundedPosterLayout;
         RequestOptions options = new RequestOptions()
-                .format(DecodeFormat.PREFER_ARGB_8888)
+                .format(hwClipped ? DecodeFormat.PREFER_RGB_565 : DecodeFormat.PREFER_ARGB_8888)
                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                .dontAnimate()
-                .transform(scaleType == ImageView.ScaleType.CENTER_CROP ? new CenterCrop() : new FitCenter(), new RoundedCorners(roundingRadius));
+                .dontAnimate();
+        if (hwClipped) {
+            options = options.transform(scaleType == ImageView.ScaleType.CENTER_CROP ? new CenterCrop() : new FitCenter());
+        } else {
+            options = options.transform(scaleType == ImageView.ScaleType.CENTER_CROP ? new CenterCrop() : new FitCenter(), new RoundedCorners(roundingRadius));
+        }
         if (newWidth > 0 && newHeight > 0) {
             options = options.override(newWidth, newHeight);
         }
@@ -199,33 +207,7 @@ public class ImgUtil {
     }
 
     public static void load(String url, ImageView view, int roundingRadius, int newWidth, int newHeight, String label) {
-        if (view == null || isActivityDestroyed(view.getContext())) return;
-        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        if (roundingRadius <= 0) roundingRadius = 1;
-        Drawable fallback = createTextDrawable(TextUtils.isEmpty(label) ? "TVBox" : label, newWidth, newHeight, roundingRadius);
-        Drawable placeholder = createImagePlaceholderDrawable(newWidth, newHeight, roundingRadius);
-        if (isInvalidImageUrl(url)) {
-            safeClear(view);
-            view.setImageDrawable(fallback);
-            return;
-        }
-        RequestManager rm = glideFor(view);
-        if (rm == null) return;
-        RequestOptions options = new RequestOptions()
-                .format(DecodeFormat.PREFER_ARGB_8888)
-                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                .dontAnimate()
-                .transform(new CenterCrop(), new RoundedCorners(roundingRadius));
-        if (newWidth > 0 && newHeight > 0) {
-            options = options.override(newWidth, newHeight);
-        }
-        rm.asBitmap()
-                .load(getUrl(url))
-                .placeholder(placeholder)
-                .error(fallback)
-                .listener(getListener(url, view, ImageView.ScaleType.CENTER_CROP, fallback))
-                .apply(options)
-                .into(view);
+        load(url, view, roundingRadius, newWidth, newHeight, label, ImageView.ScaleType.CENTER_CROP);
     }
 
     public static void loadUrl(String url, ImageView view) {
@@ -375,7 +357,7 @@ public class ImgUtil {
         Map<String, String> headers = new HashMap<>();
         if (!TextUtils.isEmpty(header)) {
             try {
-                JsonObject jsonInfo = new Gson().fromJson(header, JsonObject.class);
+                JsonObject jsonInfo = SHARED_GSON.fromJson(header, JsonObject.class);
                 for (String key : jsonInfo.keySet()) {
                     putHeader(headers, key, jsonInfo.get(key).getAsString());
                 }

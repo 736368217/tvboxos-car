@@ -80,57 +80,42 @@ public class FileUtils {
     }
 
     public static void copyFile(File source, File dest) throws IOException {
-        InputStream is = null;
-        OutputStream os = null;
-        try {
-            is = new FileInputStream(source);
-            os = new FileOutputStream(dest);
-            byte[] buffer = new byte[1024];
+        try (InputStream is = new FileInputStream(source);
+             OutputStream os = new FileOutputStream(dest)) {
+            byte[] buffer = new byte[32 * 1024];
             int length;
             while ((length = is.read(buffer)) > 0) {
                 os.write(buffer, 0, length);
             }
-        } finally {
-            is.close();
-            os.close();
         }
     }
 
     public static void recursiveDelete(File file) {
-        if (!file.exists())
+        if (file == null || !file.exists())
             return;
         if (file.isDirectory()) {
-            for (File f : file.listFiles()) {
-                recursiveDelete(f);
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File f : children) {
+                    recursiveDelete(f);
+                }
             }
         }
         file.delete();
     }
 
     public static String readFileToString(String path, String charsetName) {
-        // 定义返回结果
-        String jsonString = "";
-
-        BufferedReader in = null;
-        try {
-            in = new BufferedReader(new InputStreamReader(new FileInputStream(new File(path)), charsetName));// 读取文件
-            String thisLine = null;
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(new FileInputStream(new File(path)), charsetName))) {
+            String thisLine;
             while ((thisLine = in.readLine()) != null) {
-                jsonString += thisLine;
+                sb.append(thisLine);
             }
-            in.close();
         } catch (IOException e) {
             e.printStackTrace();
-        } finally {
-            if (in != null) {
-                try {
-                    in.close();
-                } catch (IOException el) {
-                }
-            }
         }
-        // 返回拼接好的JSON String
-        return jsonString;
+        return sb.toString();
     }
 
     public static String getRootPath() {
@@ -272,17 +257,10 @@ public class FileUtils {
         return lastDotIndex > lastSlashIndex && lastDotIndex < path.length() - 1;
     }
 
-    public static void saveCache(File cache,String json){
+    public static void saveCache(File cache, String json) {
+        if (cache == null || json == null) return;
         try {
-            File cacheDir = cache.getParentFile();
-            if (!cacheDir.exists())
-                cacheDir.mkdirs();
-            if (cache.exists())
-                cache.delete();
-            FileOutputStream fos = new FileOutputStream(cache);
-            fos.write(json.getBytes("UTF-8"));
-            fos.flush();
-            fos.close();
+            writeSimple(json.getBytes("UTF-8"), cache);
         } catch (Throwable th) {
             th.printStackTrace();
         }
@@ -343,15 +321,17 @@ public class FileUtils {
     }
 
 
-    private static final Map<String, Set<String>> cachedDirFiles = new HashMap<>();
-    public static boolean isAsFile(String name,String dir) {
+    private static final Map<String, Set<String>> cachedDirFiles = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Gson SHARED_CACHE_GSON = new Gson();
+    public static boolean isAsFile(String name, String dir) {
+        if (name == null || dir == null) return false;
         // 1. 先从缓存里取目录列表
         Set<String> files = cachedDirFiles.get(dir);
         if (files == null) {
             LOG.i("echo-读取AssetsList");
             try {
                 String[] list = App.getInstance().getAssets().list(dir);
-                files = new HashSet<>(Arrays.asList(list));
+                files = list != null ? new HashSet<>(Arrays.asList(list)) : Collections.emptySet();
             } catch (IOException e) {
                 files = Collections.emptySet();
             }
@@ -362,11 +342,14 @@ public class FileUtils {
     }
 
     public static String getAsOpen(String name) {
-        try {
-            InputStream is = App.getInstance().getAssets().open(name);
-            byte[] data = new byte[is.available()];
-            is.read(data);
-            return new String(data, "UTF-8");
+        try (InputStream is = App.getInstance().getAssets().open(name);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), "UTF-8");
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -375,17 +358,19 @@ public class FileUtils {
 
     public static String getCache(String name) {
         try {
-            String code = "";
             File file = open(name);
-            if (file.exists()) {
-                code = new String(readSimple(file));
-            }
-            if (TextUtils.isEmpty(code)) {
+            if (!file.exists()) return "";
+            byte[] raw = readSimple(file);
+            if (raw == null || raw.length == 0) return "";
+            String code = new String(raw, "UTF-8");
+            if (TextUtils.isEmpty(code)) return "";
+            JsonObject asJsonObject = SHARED_CACHE_GSON.fromJson(code, JsonObject.class);
+            if (asJsonObject == null || !asJsonObject.has("expires") || !asJsonObject.has("data")) {
                 return "";
             }
-            JsonObject asJsonObject = (new Gson().fromJson(code, JsonObject.class)).getAsJsonObject();
-            if (((long) asJsonObject.get("expires").getAsInt()) <= System.currentTimeMillis() / 1000) {
-                recursiveDelete(open(name));
+            if (asJsonObject.get("expires").getAsLong() <= System.currentTimeMillis() / 1000L) {
+                recursiveDelete(file);
+                return "";
             }
             return asJsonObject.get("data").getAsString();
         } catch (Exception e4) {
@@ -396,9 +381,9 @@ public class FileUtils {
     public static void setCache(int time, String name, String data) {
         try {
             JSONObject jSONObject = new JSONObject();
-            jSONObject.put("expires", (int) (time + (System.currentTimeMillis() / 1000)));
+            jSONObject.put("expires", time + (System.currentTimeMillis() / 1000L));
             jSONObject.put("data", data);
-            writeSimple(jSONObject.toString().getBytes(), open(name));
+            writeSimple(jSONObject.toString().getBytes("UTF-8"), open(name));
         } catch (Exception e) {
             e.printStackTrace();
         }

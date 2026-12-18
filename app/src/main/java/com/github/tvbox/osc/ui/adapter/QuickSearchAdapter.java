@@ -21,7 +21,9 @@ public class QuickSearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHo
     @Override
     protected void convert(BaseViewHolder helper, Movie.Video item) {
         // lite
-        helper.setText(R.id.tvName, String.format("%s  %s %s %s", ApiConfig.get().getSource(item.sourceKey).getName(), item.name, item.type == null ? "" : item.type, item.note == null ? "" : item.note));
+        com.github.tvbox.osc.bean.SourceBean src = ApiConfig.get().getSource(item.sourceKey);
+        String srcName = src != null && src.getName() != null ? src.getName() : "";
+        helper.setText(R.id.tvName, String.format("%s  %s %s %s", srcName, item.name, item.type == null ? "" : item.type, item.note == null ? "" : item.note));
         // with preview
         /*
         helper.setText(R.id.tvName, item.name);

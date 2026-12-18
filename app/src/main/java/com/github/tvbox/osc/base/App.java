@@ -48,7 +48,7 @@ public class App extends MultiDexApplication {
         // r74：旧版本可能落盘过本机 BitmapFactory 解不开的封面，启动时后台转码/清理一次。
         com.github.tvbox.osc.cache.CoverStore.healLegacyCovers(this);
         OkGoHelper.init(); //台标获取
-        EpgUtil.init();
+        // EpgUtil 改为直播 EPG 查询时按需懒加载，避免冷启动主线程同步读取解析 108KB assets JSON。
         // 初始化Web服务器
         ControlManager.init(this);
         //初始化数据库

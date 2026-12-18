@@ -650,11 +650,13 @@ public class HomeActivity extends BaseActivity {
         return true;
     }
 
+    private static final com.google.gson.Gson HOME_CACHE_GSON = new com.google.gson.Gson();
+
     private void saveHomeSortCache(final String sourceKey, final AbsSortXml absXml) {
         if (sourceKey == null || absXml == null) return;
         HOME_IO_EXECUTOR.execute(() -> {
             try {
-                String json = new com.google.gson.Gson().toJson(absXml);
+                String json = HOME_CACHE_GSON.toJson(absXml);
                 com.github.tvbox.osc.util.FileUtils.writeSimple(json.getBytes("UTF-8"), homeSortCacheFile(sourceKey));
             } catch (Throwable ignored) {
             }
@@ -667,7 +669,7 @@ public class HomeActivity extends BaseActivity {
             if (!f.isFile() || f.length() == 0) return null;
             byte[] data = com.github.tvbox.osc.util.FileUtils.readSimple(f);
             if (data == null || data.length == 0) return null;
-            return new com.google.gson.Gson().fromJson(new String(data, "UTF-8"), AbsSortXml.class);
+            return HOME_CACHE_GSON.fromJson(new String(data, "UTF-8"), AbsSortXml.class);
         } catch (Throwable ignored) {
             return null;
         }

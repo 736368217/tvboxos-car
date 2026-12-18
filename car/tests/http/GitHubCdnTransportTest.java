@@ -60,6 +60,13 @@ public final class GitHubCdnTransportTest {
             check("bytes=0-3".equals(r.header("Range")) && r.tag().equals("subscription"), "range and cancellation tag preserved");
         }
         check(chain.connect <= 4000 && chain.read <= 8000, "per node headers/connection deadline");
+        FakeChain directCap = new FakeChain(request, (r, i) -> response(r, 200, "text/plain", "ok".getBytes()));
+        new GitHubCdnInterceptor(fresh()).intercept(directCap).close();
+        check(directCap.connect <= 2500 && directCap.read <= 6000, "direct non-streaming hop caps both connect and read timeouts");
+        Request streamReq = request.newBuilder().tag(GitHubCdnInterceptor.StreamingRequest.class, GitHubCdnInterceptor.StreamingRequest.INSTANCE).build();
+        FakeChain streamCap = new FakeChain(streamReq, (r, i) -> response(r, 200, "application/octet-stream", bytes));
+        new GitHubCdnInterceptor(fresh()).intercept(streamCap).close();
+        check(streamCap.read == 20000, "streaming request preserves caller readTimeout on direct hop");
         FakeChain again = new FakeChain(request, (r, i) -> response(r, 200, "text/plain", "ok".getBytes()));
         new GitHubCdnInterceptor(policy).intercept(again).close();
         check(again.requests.size() == 1 && again.requests.get(0).url().host().equals("gh-proxy.org"),
