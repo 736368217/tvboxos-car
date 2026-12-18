@@ -1,0 +1,57 @@
+{
+  "version": "3.1.0-car.7-r121",
+  "versionCode": 93,
+  "verifiedAt": "2026-12-18T17:21:11Z",
+  "sourceCommit": "6f7540a400368b7bf05c58f9273d861659ed0452",
+  "r2": {
+    "healthy": true,
+    "manifestUrl": "https://dl.736.de5.net/tvboxos-car-2880/latest.json",
+    "apkUrl": "https://dl.736.de5.net/tvboxos-car-2880/TVBox-Original-Feature-3.1.0-car.7-r121.apk",
+    "latestMatchesHistory": true,
+    "manifestMatchesLocal": true,
+    "etagMd5": "c1f9887ee3497c9340e5647e4988894a",
+    "etagMatchesLocalMd5": true,
+    "headStatus": 200,
+    "publishedAt": "2026-12-18T17:13:13Z",
+    "download": {
+      "bytes": 64939038,
+      "sha256": "92e4fc0044fb0554cb8af37038422f9196ddcb08db52a6ddcadba8a4ef072a19",
+      "signerSha256": "2feb63c511cd725795cadc8fa890f9cbc754fe59c0bbfe0787ac33f94f44fa9c",
+      "shaMatchesLocal": true,
+      "signerMatchesLocal": true
+    },
+    "range": {
+      "request": "Range: bytes=0-1023",
+      "status": 200,
+      "contentLength": 64939038,
+      "contentRange": null,
+      "acceptRanges": null,
+      "supported206": false
+    }
+  },
+  "github": {
+    "releaseUrl": "https://github.com/736368217/tvboxos-car-2880/releases/tag/v3.1.0-car.7-r121",
+    "tagName": "v3.1.0-car.7-r121",
+    "publishedAt": "2026-12-18T17:14:45Z",
+    "latestTag": "v3.1.0-car.7-r121",
+    "isDraft": false,
+    "isPrerelease": false,
+    "apkAssetDigest": "sha256:92e4fc0044fb0554cb8af37038422f9196ddcb08db52a6ddcadba8a4ef072a19",
+    "sidecarAssetDigest": "sha256:fbd596c7a7932fc11649dd16021c72d6f6f707ba284a58eb4059c262847ab10a",
+    "downloadedSidecarMatchesLocal": true,
+    "download": {
+      "bytes": 64939038,
+      "sha256": "92e4fc0044fb0554cb8af37038422f9196ddcb08db52a6ddcadba8a4ef072a19",
+      "signerSha256": "2feb63c511cd725795cadc8fa890f9cbc754fe59c0bbfe0787ac33f94f44fa9c",
+      "shaMatchesLocal": true,
+      "signerMatchesLocal": true
+    },
+    "verifiedViaHostProxy": true
+  },
+  "previous": {
+    "version": "3.1.0-car.7-r120",
+    "sha256": "3a9ec0090a03f934b6b6387bcd9e927f6ab397002d13116c33bdf239f4713982",
+    "r2HistoryRetained": true,
+    "r2ApkHeadStatus": 200
+  }
+}

@@ -1,0 +1,500 @@
+{
+  "version": "3.1.0-car.7-r121",
+  "versionCode": 93,
+  "apkSha256": "92e4fc0044fb0554cb8af37038422f9196ddcb08db52a6ddcadba8a4ef072a19",
+  "engine": "V8.5",
+  "fixedNoiseReplay": {
+    "versions": {
+      "r112": {
+        "probe": [
+          "floor=-68.0 normal=-19.39 soft=-26.01 raised(20-220ms)=-8.87 raisedSettled=-12.13 resume=-20.65 wake=-23.30",
+          "floor=-56.0 normal=-17.08 soft=-23.63 raised(20-220ms)=-7.21 raisedSettled=-9.83 resume=-18.32 wake=-21.89",
+          "floor=-52.0 normal=-15.91 soft=-22.43 raised(20-220ms)=-6.58 raisedSettled=-8.67 resume=-17.14 wake=-21.13"
+        ],
+        "sourceSha256": {
+          "CarAudioV8Engine.java": "c6b722761dfcd6a8d96149cd2ee8dbf31de4070647f5ee2db892c4b754908570",
+          "CarAudioDynamicsEngine.java": "a5863f9389abcf6dfd0c098ac30996094cd83d8d725f80cc6087ead68aadd8ee"
+        },
+        "-68": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 2.488,
+          "peak": 0.841395,
+          "activeMedian": -20.41,
+          "hot400msCount": 332,
+          "hot400msPct": 2.334,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -31.482
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -23.82
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -18.858
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -15.658
+            }
+          },
+          "binsSHA256": "6075052494bc846fc0767dd416e01858c3c1a11012e56c842a779b56002a42e5"
+        },
+        "-52": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 8.397,
+          "peak": 0.841395,
+          "activeMedian": -18.182,
+          "hot400msCount": 1043,
+          "hot400msPct": 7.331,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -29.068
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -21.214
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -16.523
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -14.199
+            }
+          },
+          "binsSHA256": "568269e2ef743e6756ac3dc89da8d7c97de38f4865d7f8ad1cd2815d12480837"
+        }
+      },
+      "r116": {
+        "probe": [
+          "floor=-68.0 normal=-19.39 soft=-26.99 raised(20-220ms)=-9.09 raisedSettled=-12.13 resume=-20.65 wake=-22.19",
+          "floor=-56.0 normal=-17.86 soft=-25.41 raised(20-220ms)=-7.54 raisedSettled=-10.61 resume=-19.11 wake=-21.07",
+          "floor=-52.0 normal=-17.09 soft=-24.62 raised(20-220ms)=-7.02 raisedSettled=-9.84 resume=-18.33 wake=-20.50"
+        ],
+        "sourceSha256": {
+          "CarAudioV8Engine.java": "0589adfd94ed94749d5676b4dc047601ce3125ac85b6ac6b108e733347d0ba6b",
+          "CarAudioDynamicsEngine.java": "a5863f9389abcf6dfd0c098ac30996094cd83d8d725f80cc6087ead68aadd8ee"
+        },
+        "-68": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 2.445,
+          "peak": 0.841395,
+          "activeMedian": -20.539,
+          "hot400msCount": 328,
+          "hot400msPct": 2.305,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -30.652
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -23.981
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -18.951
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -15.694
+            }
+          },
+          "binsSHA256": "1bf034dbf98616a5c2607a77661d8e2d759804827be181bae940c4ed2a977931"
+        },
+        "-52": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 5.481,
+          "peak": 0.841395,
+          "activeMedian": -19.233,
+          "hot400msCount": 622,
+          "hot400msPct": 4.372,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -28.895
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -22.341
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -17.527
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -14.856
+            }
+          },
+          "binsSHA256": "f29813a3a811132a50b0867ed75ee71438ded1df174ceffa7db47786a2fae596"
+        }
+      },
+      "r117": {
+        "probe": [
+          "floor=-68.0 normal=-19.28 soft=-26.92 raised(20-220ms)=-9.05 raisedSettled=-12.24 resume=-20.69 wake=-21.98",
+          "floor=-56.0 normal=-17.75 soft=-25.37 raised(20-220ms)=-7.51 raisedSettled=-10.70 resume=-19.15 wake=-20.84",
+          "floor=-52.0 normal=-16.99 soft=-24.60 raised(20-220ms)=-7.04 raisedSettled=-9.94 resume=-18.38 wake=-20.28"
+        ],
+        "sourceSha256": {
+          "CarAudioV8Engine.java": "4503b8f9846b29502e2243b50326ac75b2db24ddac80338c120a3e05d12447d3",
+          "CarAudioDynamicsEngine.java": "a5863f9389abcf6dfd0c098ac30996094cd83d8d725f80cc6087ead68aadd8ee"
+        },
+        "-68": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 2.804,
+          "peak": 0.841395,
+          "activeMedian": -20.143,
+          "hot400msCount": 374,
+          "hot400msPct": 2.629,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -29.513
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -23.242
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -18.56
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -15.461
+            }
+          },
+          "binsSHA256": "46c2be343e3569cfd8b5d166a6457d61078a9269d2418d465db7e8e12cf96601"
+        },
+        "-52": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 6.76,
+          "peak": 0.841395,
+          "activeMedian": -18.284,
+          "hot400msCount": 1073,
+          "hot400msPct": 7.542,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -27.299
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -21.196
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -16.762
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -14.144
+            }
+          },
+          "binsSHA256": "de60be38240044bff5abc5ddb204b73715608edc455ff71927d665dd11a791c5"
+        }
+      },
+      "r120": {
+        "probe": [
+          "floor=-68.0 normal=-19.28 soft=-26.92 raised(20-220ms)=-9.05 raisedSettled=-12.24 resume=-20.69 wake=-21.98",
+          "floor=-56.0 normal=-17.75 soft=-25.37 raised(20-220ms)=-7.51 raisedSettled=-10.70 resume=-19.15 wake=-20.84",
+          "floor=-52.0 normal=-16.99 soft=-24.60 raised(20-220ms)=-7.04 raisedSettled=-9.94 resume=-18.38 wake=-20.28"
+        ],
+        "sourceSha256": {
+          "CarAudioV8Engine.java": "75cc998c97b9549451a107f9bbca754214a8fcc3d7f1ce46ae18c34b9508d5c5",
+          "CarAudioDynamicsEngine.java": "7e9e3f36d57b5b9bf733fa3d9a9abb55c6e628654a649a2201ee38dbd9d9e76b"
+        },
+        "-68": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 2.804,
+          "peak": 0.841395,
+          "activeMedian": -20.143,
+          "hot400msCount": 374,
+          "hot400msPct": 2.629,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -29.513
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -23.242
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -18.56
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -15.461
+            }
+          },
+          "binsSHA256": "45411bdf8748a4ce873290c997a2059665886c8b82ad23dbd3d0174fc379233f"
+        },
+        "-52": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 6.76,
+          "peak": 0.841395,
+          "activeMedian": -18.284,
+          "hot400msCount": 1073,
+          "hot400msPct": 7.542,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -27.299
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -21.196
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -16.762
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -14.144
+            }
+          },
+          "binsSHA256": "17c1df35bb39c7bcceb7b1eef0e6eea43a273dd60710965dabeefbebf21e6877"
+        }
+      },
+      "r121": {
+        "probe": [
+          "floor=-68.0 normal=-19.77 soft=-26.92 raised(20-220ms)=-14.11 raisedSettled=-15.26 resume=-21.09 wake=-20.13",
+          "floor=-56.0 normal=-18.34 soft=-25.37 raised(20-220ms)=-12.77 raisedSettled=-13.94 resume=-19.62 wake=-18.77",
+          "floor=-52.0 normal=-17.63 soft=-24.60 raised(20-220ms)=-12.35 raisedSettled=-13.28 resume=-18.90 wake=-18.10"
+        ],
+        "sourceSha256": {
+          "CarAudioV8Engine.java": "33cff2e50fd4404d536b79f8554b7c9ead6f071664b1bc737a77a7c8ed4775af",
+          "CarAudioDynamicsEngine.java": "651758b3521e5bdf34376c6125efe0acb1c7161ee3b6de9bc90f8244dd3d232b"
+        },
+        "-68": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 1.11,
+          "peak": 0.841395,
+          "activeMedian": -20.868,
+          "hot400msCount": 43,
+          "hot400msPct": 0.302,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -29.602
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -23.629
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -19.694
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -17.405
+            }
+          },
+          "binsSHA256": "f62f144bf7363275d9a17134ef805828f6b1c1d38870967bd00cf4c36e3e2610"
+        },
+        "-52": {
+          "n400ms": 14227,
+          "nearPeak100msPct": 3.036,
+          "peak": 0.841395,
+          "activeMedian": -19.07,
+          "hot400msCount": 160,
+          "hot400msPct": 1.125,
+          "centerBins": {
+            "-42..-34": {
+              "n": 1565,
+              "outputMedian": -27.422
+            },
+            "-34..-28": {
+              "n": 2475,
+              "outputMedian": -21.663
+            },
+            "-28..-22": {
+              "n": 3994,
+              "outputMedian": -17.897
+            },
+            "-22..-16": {
+              "n": 1447,
+              "outputMedian": -15.81
+            }
+          },
+          "binsSHA256": "aa92a6c7e02184c60b5355b0b8c2c055cee6caecdcdd7b738feac3f76b949acf"
+        }
+      }
+    },
+    "input": {
+      "stereo": true,
+      "rate": 48000,
+      "frames": 68308992,
+      "appGain": 1,
+      "packetFrames": 2048,
+      "pcmSha256": "374b0d62fb6ad06a5e7f338815ca68fcebdbd98c68c4140790b86707dbfbe2b0"
+    },
+    "variables": {
+      "floorDbFS": [
+        -68,
+        -52
+      ],
+      "windowMs": 400,
+      "hopMs": 100,
+      "lookaheadMs": 15,
+      "nearPeakAbove": 0.83,
+      "hotAboveRmsDbFS": -14
+    },
+    "units": "dBFS RMS, pre-OEM; not LUFS or cabin SPL",
+    "r117r120": {
+      "-68": {
+        "bitIdentical": false,
+        "maxAbsoluteBinDeltas": [
+          0.0,
+          1.2564826758276332e-39,
+          0.0,
+          0.0,
+          1.661141238564568e-40,
+          4.7329449447030616e-24
+        ],
+        "sameBinnedMedians": true
+      },
+      "-52": {
+        "bitIdentical": false,
+        "maxAbsoluteBinDeltas": [
+          0.0,
+          2.122799017636379e-38,
+          0.0,
+          0.0,
+          1.2671863540175319e-38,
+          3.77883891912926e-21
+        ],
+        "sameBinnedMedians": true
+      }
+    }
+  },
+  "variableNoiseSimulated": {
+    "samples": 1919,
+    "notes": "one logged floor sample per second, missing=NaN, simulated master before DSP, input masks reused from unmodified source, not SPL",
+    "results": [
+      {
+        "version": "r120",
+        "masterDb": -6,
+        "peak": 0.841395,
+        "hotWindows": 107,
+        "softMedian": -32.591,
+        "strongMedian": -17.336,
+        "saturation": "saturatedInputSamples=0"
+      },
+      {
+        "version": "r121",
+        "masterDb": -6,
+        "peak": 0.841395,
+        "hotWindows": 7,
+        "softMedian": -32.568,
+        "strongMedian": -18.339,
+        "saturation": "saturatedInputSamples=0"
+      },
+      {
+        "version": "r120",
+        "masterDb": 0,
+        "peak": 0.841395,
+        "hotWindows": 504,
+        "softMedian": -29.031,
+        "strongMedian": -15.238,
+        "saturation": "saturatedInputSamples=0"
+      },
+      {
+        "version": "r121",
+        "masterDb": 0,
+        "peak": 0.841395,
+        "hotWindows": 51,
+        "softMedian": -29.14,
+        "strongMedian": -16.962,
+        "saturation": "saturatedInputSamples=0"
+      },
+      {
+        "version": "r120",
+        "masterDb": 3,
+        "peak": 0.841395,
+        "hotWindows": 1018,
+        "softMedian": -27.705,
+        "strongMedian": -14.532,
+        "saturation": "saturatedInputSamples=5057"
+      },
+      {
+        "version": "r121",
+        "masterDb": 3,
+        "peak": 0.841395,
+        "hotWindows": 166,
+        "softMedian": -27.832,
+        "strongMedian": -16.451,
+        "saturation": "saturatedInputSamples=5057"
+      }
+    ]
+  },
+  "hostGates": {
+    "passed": 43,
+    "failed": 0,
+    "includesCompilation": true,
+    "audio": [
+      "voice=0 rate=48000 packet=2048 floor=-68 normal=-19.77 soft=-26.92 onset=-14.11 strong=-15.26 resume=-21.09 wake=-20.12",
+      "voice=0 rate=48000 packet=2048 floor=-56 normal=-18.34 soft=-25.37 onset=-12.77 strong=-13.94 resume=-19.62 wake=-18.76",
+      "voice=0 rate=48000 packet=2048 floor=-52 normal=-17.63 soft=-24.60 onset=-12.35 strong=-13.28 resume=-18.89 wake=-18.10",
+      "voice=1 rate=44100 packet=1024 floor=-52 normal=-17.00 soft=-24.36 onset=-11.72 strong=-11.88 resume=-18.06 wake=-17.90",
+      "voice=2 rate=48000 packet=480 floor=-52 normal=-17.37 soft=-24.38 onset=-12.67 strong=-13.11 resume=-18.69 wake=-17.92",
+      "+2dB noise only: +0.37 dB, 100→95 app gain only: -0.45 dB",
+      "AudioComfortHostTest PASS checks=44"
+    ]
+  },
+  "mumu": {
+    "apkMatch": true,
+    "realCar": false,
+    "appGain": 100,
+    "siteCount": 112,
+    "categories": 6,
+    "resolution": [
+      1920,
+      1080
+    ],
+    "criticalReplay": {
+      "errorSeen": false,
+      "reachedEnd": true,
+      "crossedStall": true,
+      "lastShotCurrSec": 140,
+      "elapsedMs": 63078,
+      "pollCount": 160,
+      "crashBytes": 0,
+      "eventCount": 0,
+      "eventTypes": []
+    },
+    "recoveryBranchTriggered": false,
+    "positionsSec": [
+      79,
+      84,
+      90,
+      94,
+      99,
+      105,
+      109,
+      113,
+      120,
+      125,
+      131,
+      136,
+      140
+    ],
+    "nextEpisode": {
+      "viewSamples": 236,
+      "screenshots": 35,
+      "bothVisible": false,
+      "fallbackSwitches": 2
+    },
+    "lifecycleDeltaMs": 1
+  }
+}

@@ -34,7 +34,7 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 主机测试和 B01 Release 构建是日常门禁。不要再运行 12 变体矩阵，也不要为上游未纳入的设备兼容问题扩大本项目范围。Lint 的现存非阻断配置仍需审阅实际结果，命令退出 0 不表示零告警。
 
 设备验收要求见 [MuMu 与真车规范](car/handover/MUMU-VERIFICATION-SPEC.md)。每次设备验收必须导入车主自维护订阅 `https://raw.githubusercontent.com/736368217/tvbox/refs/heads/123/xiaosa/api.json`，重点实测首站「爱动漫」真实列表、详情与全屏起播（含视频尺寸、递增进度与真实网速日志），禁止跳过实播。MuMu API 35 只是功能代理环境；真车 API 32 的安装、OEM 窗口/后台策略和主观听感，只有实际车机证据才能确认。
-播放栏提供「智能音效开/关」（开=V8 轻声保护+舱内底噪自适应，关=原始声音直通），滤镜提供「原画 / 动漫暗光 / 动漫日间」。详见 [r110 智能音效与切窗恢复](car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md)。
+播放栏提供「智能音效开/关」（开=V8.5 轻声保护、强音抑制和舱内底噪自适应，关=原始声音直通），滤镜提供「原画 / 动漫暗光 / 动漫日间」。车机旋钮、应用内手势增益与算法动态补偿是三个不同的量，详见 [r121 音效对照和实车复测](car/handover/R121-B01-AUDIO-COMFORT-RELEASE.md) 与 [切窗恢复](car/handover/R110-SMART-AUDIO-WHISPER-RESUME-FIX-RELEASE.md)。
 
 ## 应用内更新
 
@@ -94,3 +94,5 @@ Linux 使用 `./gradlew`。依赖已缓存时可加 `--offline`。主机脚本�
 2026-12-15：已发布 **3.1.0-car.7-r116 / versionCode 88**（代码提交 `363401cc`，最终包 SHA `eeb126ac…`）。基于 12-15 实车 33 段行车录音（`r115` 实车 `HlsPrefetch` 5/5 对冲全胜、85 命中 0 卡顿）与两条现场语音标记完成 V8.3 音频平滑校准：下探居中轻声门限至 `-44 dBFS` 并扩宽防叹气斜坡解决极轻低语听不清，同时收温和高速叠加与中频总上限（`13.0 dB`）解决 `-30 dBFS` 轻声偏响突兀；恢复全屏顶栏默认显示「原始 → 超分/补帧」数据，并新增 `VideoSourceFpsEstimator`（容器帧率 + 解码帧 PTS 间隔中位数）彻底取代墙钟到达率（卡顿不再误报 3 fps）。主机回归（37 组全绿）、B01 门禁及 MuMu 真实订阅「爱动漫」实播复核通过，R2 与 GitHub 已发布并核对摘要。见 [r116 说明与验收](car/handover/R116-AUDIO-V83-SOURCE-FPS-SR-HUD-RELEASE.md)和[发布回读记录](car/reports/r116-release-verification.json)。
 
 2026-12-16：已发布 **3.1.0-car.7-r117 / versionCode 89**（代码提交 `df61f021`，最终包 SHA `df3e23f0…`）。基于 12-16 实车日志与 26 段行车录音完成 7 项根因修复：音频 V8.4 将 LR2 低/中分频点由 `250 Hz` 下探至 `110 Hz`（并收温和高速 `<110 Hz` 低切与 `2.4 kHz` 倾斜），彻底解决男声基频被切低的问题（男女声电平差 `0.35–0.45 dB`）；`SmartMediaDns` 禁止缓存 Clash Fake-IP（`198.18.0.0/15`）并在失败时自动切直连 IP 引导 DoH（`223.5.5.5` / `119.29.29.29`），配合 `4s` 建连快切、`HlsPrefetchEngine` 24 线程动态池+熔断器与 `ExoPlayer` 防误循环/防误杀修复中途卡死及「爱动漫」持续失败；播放栏回归「刷新」并移除「弹幕搜索」；设置页新增「退出应用」；冷启动 `0.8s` 立即静默检查更新；新增 `RoundedPosterLayout` 硬件同心圆角裁剪修复全站海报封面圆角不匹配。主机回归（37 组全绿）、B01 门禁及 MuMu 2880×1620 真实订阅「爱动漫」实播与视觉复核通过，R2 与 GitHub 已发布并核对摘要。见 [r117 说明与验收](car/handover/R117-V84-MALE-PARITY-FAKEIP-RECOVERY-UI-RELEASE.md)和[发布回读记录](car/reports/r117-release-verification.json)。
+
+2026-12-19：已发布 **3.1.0-car.7-r121 / versionCode 93**（代码 `6f7540a4`，APK `92e4fc00…`）。V8.5 收敛强弱转场，修复长静音后首句、静音残音及路噪补偿；HLS 恢复优先取当前片。主机 43/43；MuMu 无代理爱动漫实播通过原卡点，两次切集均在启动超时后自动切换起播。车机硬件音量步长未变，仍待实车听感验证。R2 分段请求实测返回全包。见 [r121 记录](car/handover/R121-B01-AUDIO-COMFORT-RELEASE.md) 和[双端回读](car/reports/r121-release-verification.json)。
