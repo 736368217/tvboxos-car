@@ -50,33 +50,11 @@ public class OkDns implements Dns {
         return hostname;
     }
 
-    private static boolean isStrictIpv4(String str) {
-        if (str == null || str.isEmpty()) return false;
-        String[] parts = str.split("\\.", -1);
-        if (parts.length != 4) return false;
-        for (String part : parts) {
-            if (part.isEmpty() || part.length() > 3) return false;
-            for (int i = 0; i < part.length(); i++) {
-                char c = part.charAt(i);
-                if (c < '0' || c > '9') return false;
-            }
-            int val = Integer.parseInt(part);
-            if (val < 0 || val > 255) return false;
-        }
-        return true;
-    }
-
-    private static boolean isIpLiteral(String str) {
-        if (str == null || str.isEmpty()) return false;
-        if (str.indexOf('.') >= 0) return isStrictIpv4(str);
-        return str.indexOf(':') >= 0;
-    }
-
     @NonNull
     @Override
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
         String target = get(hostname);
-        if (isIpLiteral(target)) {
+        if (OkGoHelper.isIpLiteral(target)) {
             return Collections.singletonList(InetAddress.getByName(target));
         }
         Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;

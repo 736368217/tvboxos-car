@@ -50,7 +50,6 @@ import com.github.tvbox.osc.ui.adapter.ParseAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
-import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.M3u8;
@@ -93,7 +92,6 @@ import xyz.doikki.videoplayer.controller.MediaPlayerControl;
 import xyz.doikki.videoplayer.player.VideoView;
 import xyz.doikki.videoplayer.render.VideoEnhancePreset;
 import xyz.doikki.videoplayer.render.VideoEnhanceTiers;
-import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 
 import static xyz.doikki.videoplayer.util.PlayerUtils.stringForTime;
 import static xyz.doikki.videoplayer.util.PlayerUtils.safeTimeMs;
@@ -706,44 +704,6 @@ public class VodController extends BaseController {
         int sr = CarEnhance.srTier();
         int memc = CarEnhance.memcTier();
         CarEnhance.toast(getContext(), "已开启 · 超分Lv" + sr + " / 补帧Lv" + memc);
-    }
-
-    /** 超分 / 补帧档位：0..3 直接点选，避免循环点击一次跳两档。 */
-    private void showTierDialog(final boolean superResolution) {
-        final SelectDialog<String> dialog = new SelectDialog<>(mActivity);
-        dialog.setTip(superResolution ? "超分档位" : "补帧档位");
-        List<String> options = new ArrayList<>();
-        for (int tier = 0; tier <= VideoEnhanceTiers.SR_ANIME; tier++) {
-            options.add("Lv" + tier + " " + (superResolution
-                    ? VideoEnhanceTiers.srName(tier) : VideoEnhanceTiers.memcName(tier)));
-        }
-        int current = superResolution ? CarEnhance.srTier() : CarEnhance.memcTier();
-        dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
-            @Override
-            public void click(String value, int pos) {
-                if (superResolution) {
-                    CarEnhance.setSrTier(pos);
-                } else {
-                    CarEnhance.setMemcTier(pos);
-                }
-                CarEnhance.applyVideo(mCarVideoView);
-                updateCarEnhanceButtons();
-                boolean active = pos > 0 && mCarVideoView != null && (superResolution
-                        ? mCarVideoView.isSuperResolutionRuntimeActive()
-                        : mCarVideoView.isInterpolationRuntimeActive());
-                String name = superResolution ? VideoEnhanceTiers.srName(pos) : VideoEnhanceTiers.memcName(pos);
-                CarEnhance.toast(getContext(), pos == 0
-                        ? (superResolution ? "超分已关闭" : "补帧已关闭")
-                        : (active ? "已生效 · " + name : "已请求 · " + name));
-                dialog.dismiss();
-            }
-
-            @Override
-            public String getDisplay(String value) {
-                return value;
-            }
-        }, SelectDialogAdapter.stringDiff, options, current);
-        dialog.show();
     }
 
     /** 滤镜只开放原画、动漫暗光和动漫日间三档。 */
@@ -1804,23 +1764,9 @@ public class VodController extends BaseController {
     }
 
 
-    private String getCodecShortName(String codecName) {
-        if ("硬解码".equals(codecName)) {
-            return "硬解";
-        }
-        if ("软解码".equals(codecName)) {
-            return "软解";
-        }
-        return codecName;
-    }
-
     public void setTitle(String playTitleInfo) {
         mPlayTitle.setText(playTitleInfo);
         mPlayTitle1.setText(playTitleInfo);
-    }
-
-    public void setUrlTitle(String playTitleInfo) {
-        mPlayTitle.setText(playTitleInfo);
     }
 
     public void resetSpeed() {
@@ -1828,10 +1774,6 @@ public class VodController extends BaseController {
         mHandler.removeMessages(1004);
         mHandler.sendEmptyMessageDelayed(1004, 100);
     }
-    /** Compatibility no-op: the B01 build has no danmu UI or loader. */
-    public void setHasDanmu(boolean hasDanmu) {
-    }
-
 
     public interface VodControlListener {
         void playNext(boolean rmProgress);
@@ -2625,20 +2567,6 @@ public class VodController extends BaseController {
     }
 
 
-    //尝试去bom
-    public String getWebPlayUrlIfNeeded(String webPlayUrl) {
-        if (webPlayUrl != null && !webPlayUrl.contains("127.0.0.1:9978") &&  webPlayUrl.contains(".m3u8")) {
-            try {
-                String urlEncode = URLEncoder.encode(webPlayUrl, "UTF-8");
-                LOG.i("echo-BOM-------");
-                return ControlManager.get().getAddress(true) + "proxy?go=bom&url=" + urlEncode;
-            } catch (UnsupportedEncodingException e) {
-                e.printStackTrace();
-            }
-        }
-        return webPlayUrl;
-    }
-
     public String encodeUrl(String url) {
         try {
             return URLEncoder.encode(url, "UTF-8");
@@ -2653,7 +2581,6 @@ public class VodController extends BaseController {
             int p_type = (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : playerType;
             if (p_type != playerType) {
                 LOG.i("echo-switchPlayer: " + playerType + " -> " + p_type);
-//                Toast.makeText(getContext(), "切换到"+(p_type==1?"IJK":"EXO"), Toast.LENGTH_SHORT).show();
                 mPlayerConfig.put("pl", p_type);
                 updatePlayerCfgView();
                 listener.updatePlayerCfg();
@@ -2941,10 +2868,6 @@ public class VodController extends BaseController {
         @Override
         public int getIntrinsicHeight() {
             return activeSize;
-        }
-
-        private static int dp(Context context, float value) {
-            return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
         }
     }
 }

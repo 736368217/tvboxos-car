@@ -226,18 +226,6 @@ public class ImgUtil {
         load(url, view, 10);
     }
 
-    public static void loadVideoScreenshot(String uri, ImageView imageView, long frameTimeMicros) {
-        if (imageView == null || isActivityDestroyed(imageView.getContext())) return;
-        RequestManager rm = glideFor(imageView);
-        if (rm == null) return;
-        RequestOptions requestOptions = RequestOptions.frameOf(frameTimeMicros * 1000)
-                .transform(new CenterCrop(), new RoundedCorners(10));
-        rm.load(uri)
-                .skipMemoryCache(true)
-                .apply(requestOptions)
-                .into(imageView);
-    }
-
     public static int getRandomColor() {
         Random random = new Random();
         return Color.argb(255, random.nextInt(256), random.nextInt(256), random.nextInt(256));

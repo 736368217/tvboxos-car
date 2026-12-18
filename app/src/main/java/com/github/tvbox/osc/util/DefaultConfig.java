@@ -66,18 +66,6 @@ public class DefaultConfig {
         return data;
     }
 
-    public static int getAppVersionCode(Context mContext) {
-        //包管理操作管理类
-        PackageManager pm = mContext.getPackageManager();
-        try {
-            PackageInfo packageInfo = pm.getPackageInfo(mContext.getPackageName(), 0);
-            return packageInfo.versionCode;
-        } catch (PackageManager.NameNotFoundException e) {
-            e.printStackTrace();
-        }
-        return -1;
-    }
-
     public static String getAppVersionName(Context mContext) {
         //包管理操作管理类
         PackageManager pm = mContext.getPackageManager();
@@ -88,34 +76,6 @@ public class DefaultConfig {
             e.printStackTrace();
         }
         return "";
-    }
-
-    /**
-     * 后缀
-     *
-     * @param name
-     * @return
-     */
-    public static String getFileSuffix(String name) {
-        if (TextUtils.isEmpty(name)) {
-            return "";
-        }
-        int endP = name.lastIndexOf(".");
-        return endP > -1 ? name.substring(endP) : "";
-    }
-
-    /**
-     * 获取文件的前缀
-     *
-     * @param fileName
-     * @return
-     */
-    public static String getFilePrefixName(String fileName) {
-        if (TextUtils.isEmpty(fileName)) {
-            return "";
-        }
-        int start = fileName.lastIndexOf(".");
-        return start > -1 ? fileName.substring(0, start) : fileName;
     }
 
     private static final Pattern snifferMatch = Pattern.compile(

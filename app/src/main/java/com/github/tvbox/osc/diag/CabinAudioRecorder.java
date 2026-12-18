@@ -93,10 +93,6 @@ public final class CabinAudioRecorder {
         STOPPING
     }
 
-    public interface StateListener {
-        void onRecorderStateChanged(State state);
-    }
-
     private static final CabinAudioRecorder INSTANCE = new CabinAudioRecorder();
 
     private final CabinNoiseEstimator noiseEstimator = new CabinNoiseEstimator(SAMPLE_RATE);
@@ -131,7 +127,6 @@ public final class CabinAudioRecorder {
     private volatile int activeSessionId = -1;
     private volatile boolean yieldRequested;
     private volatile long lastYieldEventMs;
-    private volatile StateListener stateListener;
 
     private final AtomicInteger silencedEvents = new AtomicInteger(0);
     private final AtomicInteger yieldEvents = new AtomicInteger(0);
@@ -190,20 +185,8 @@ public final class CabinAudioRecorder {
         return true;
     }
 
-    public void setStateListener(StateListener listener) {
-        this.stateListener = listener;
-    }
-
-    public State currentState() {
-        return state;
-    }
-
     public boolean isActivelyRecording() {
         return state == State.RUNNING;
-    }
-
-    public float latestNoiseFloorDb() {
-        return noiseEstimator.noiseFloorDb();
     }
 
     /** Called by PlayFragment on playback start/pause/stop/destroy. */
@@ -306,13 +289,6 @@ public final class CabinAudioRecorder {
     private void setState(State next) {
         if (state == next) return;
         state = next;
-        StateListener listener = stateListener;
-        if (listener != null) {
-            try {
-                listener.onRecorderStateChanged(next);
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     private boolean hasDailyUploadQuota(String day) {

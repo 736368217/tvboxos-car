@@ -391,11 +391,6 @@ public final class AppUpdate {
         return OFFICIAL_BASE + OFFICIAL_SOFTWARE + "/latest.json";
     }
 
-    /** R2 主通道清单地址（发布脚本 {@code tools/publish_r2.ps1} 生成）。 */
-    public static String r2ManifestUrl() {
-        return R2_MANIFEST;
-    }
-
     /**
      * 读 R2 的 {@code <project>/latest.json}（主通道）。
      *
@@ -1096,7 +1091,7 @@ public final class AppUpdate {
         String baseName = new File(rawName).getName();
         String sanitized = baseName.replaceAll("[^A-Za-z0-9._-]", "_");
         while (sanitized.startsWith(".")) sanitized = sanitized.substring(1);
-        if (sanitized.isEmpty() || ".".equals(sanitized) || "..".equals(sanitized) || sanitized.contains("..")) {
+        if (sanitized.isEmpty() || sanitized.contains("..")) {
             sanitized = "TVBox-update.apk";
         }
         if (!sanitized.toLowerCase(Locale.ROOT).endsWith(".apk")) sanitized = sanitized + ".apk";
@@ -1109,9 +1104,7 @@ public final class AppUpdate {
     @SuppressWarnings("deprecation")
     public static String verify(Context context, File apk) {
         PackageManager pm = context.getPackageManager();
-        int sigFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                ? PackageManager.GET_SIGNING_CERTIFICATES
-                : PackageManager.GET_SIGNATURES;
+        int sigFlags = PackageManager.GET_SIGNING_CERTIFICATES;
         PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), sigFlags);
         if (archive == null) return "安装包无法解析，已删除下载文件";
         if (!context.getPackageName().equals(archive.packageName)) {
@@ -1128,12 +1121,12 @@ public final class AppUpdate {
                     + installed.versionCode + "），已删除";
         }
         Signature[] archiveSigs = extractSignatures(archive);
-        if ((archiveSigs == null || archiveSigs.length == 0) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (archiveSigs == null || archiveSigs.length == 0) {
             PackageInfo legacyArchive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
             archiveSigs = legacyArchive != null ? legacyArchive.signatures : null;
         }
         Signature[] installedSigs = extractSignatures(installed);
-        if ((installedSigs == null || installedSigs.length == 0) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (installedSigs == null || installedSigs.length == 0) {
             try {
                 PackageInfo legacyInstalled = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
                 installedSigs = legacyInstalled != null ? legacyInstalled.signatures : null;
@@ -1153,13 +1146,11 @@ public final class AppUpdate {
     @SuppressWarnings("deprecation")
     private static Signature[] extractSignatures(PackageInfo info) {
         if (info == null) return null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            SigningInfo signingInfo = info.signingInfo;
-            if (signingInfo != null) {
-                Signature[] signers = signingInfo.getApkContentsSigners();
-                if (signers != null && signers.length > 0) {
-                    return signers;
-                }
+        SigningInfo signingInfo = info.signingInfo;
+        if (signingInfo != null) {
+            Signature[] signers = signingInfo.getApkContentsSigners();
+            if (signers != null && signers.length > 0) {
+                return signers;
             }
         }
         return info.signatures;
@@ -1225,19 +1216,6 @@ public final class AppUpdate {
         } catch (Exception error) {
             Log.w(TAG, "install failed: " + error);
             return false;
-        }
-    }
-
-    /** 打开 Release 页面（浏览器手动下载，作为应用内下载失败时的兜底）。 */
-    public static void openReleasePage(Context context, Info info) {
-        if (info == null || info.releasePage == null) return;
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(info.releasePage));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-            Log.i(TAG, "opened release page " + info.releasePage);
-        } catch (Exception error) {
-            Log.w(TAG, "无法打开浏览器: " + error);
         }
     }
 

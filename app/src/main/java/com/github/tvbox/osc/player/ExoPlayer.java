@@ -208,14 +208,6 @@ public class ExoPlayer extends ExoMediaPlayer {
                 + " playerVol=" + mInternalPlayer.getVolume();
     }
 
-    public float getInternalPlayerVolume() {
-        try {
-            return mInternalPlayer == null ? -1f : mInternalPlayer.getVolume();
-        } catch (Throwable ignored) {
-            return -1f;
-        }
-    }
-
     public int getAudioSessionId() {
         try {
             return mInternalPlayer == null ? 0 : mInternalPlayer.getAudioSessionId();

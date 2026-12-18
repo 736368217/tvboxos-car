@@ -142,8 +142,4 @@ public class MD5 {
         return null;
     }
 
-    public static String encrypt4login(final String strSource, String appSecert) {
-        String str = encrypt(strSource) + appSecert;
-        return string2MD5(str);
-    }
 }

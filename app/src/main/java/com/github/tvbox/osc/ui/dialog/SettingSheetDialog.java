@@ -145,18 +145,6 @@ class SettingSheetDialog extends BaseDialog {
         }
     }
 
-    private static boolean isActiveValue(String text) {
-        if (TextUtils.isEmpty(text)) return false;
-        return "已开启".equals(text)
-                || "开启".equals(text)
-                || "已打开".equals(text)
-                || "显示".equals(text)
-                || "是".equals(text)
-                || text.startsWith("已开启")
-                || text.startsWith("录制中")
-                || text.startsWith("已接管");
-    }
-
     private static boolean isMutedValue(String text) {
         if (TextUtils.isEmpty(text)) return false;
         return "已关闭".equals(text)

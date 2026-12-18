@@ -166,8 +166,6 @@ public abstract class BaseController extends BaseVideoController implements Gest
         Hawk.put(HawkConfig.VOLUME_GAIN, Math.round(mAppVolume * 100));
     }
 
-    public float getAppVolume() { return mAppVolume; }
-
     @Override
     public void setMediaPlayer(xyz.doikki.videoplayer.controller.MediaPlayerControl player) {
         super.setMediaPlayer(player);

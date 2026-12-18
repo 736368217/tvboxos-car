@@ -34,16 +34,6 @@ public class AppManager {
     }
 
     /**
-     * 是否有activity
-     */
-    public boolean isActivity() {
-        if (activityStack != null) {
-            return !activityStack.isEmpty();
-        }
-        return false;
-    }
-
-    /**
      * 获取当前Activity（堆栈中最后一个压入的）
      */
     public Activity currentActivity() {
@@ -123,14 +113,4 @@ public class AppManager {
         return null;
     }
 
-    public void appExit(int code) {
-        try {
-            finishAllActivity();
-            android.os.Process.killProcess(android.os.Process.myPid());
-            System.exit(code);
-        } catch (Exception e) {
-            activityStack.clear();
-            e.printStackTrace();
-        }
-    }
 }

@@ -24,28 +24,5 @@ public class QuickSearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHo
         com.github.tvbox.osc.bean.SourceBean src = ApiConfig.get().getSource(item.sourceKey);
         String srcName = src != null && src.getName() != null ? src.getName() : "";
         helper.setText(R.id.tvName, String.format("%s  %s %s %s", srcName, item.name, item.type == null ? "" : item.type, item.note == null ? "" : item.note));
-        // with preview
-        /*
-        helper.setText(R.id.tvName, item.name);
-        helper.setText(R.id.tvSite, ApiConfig.get().getSource(item.sourceKey).getName());
-        helper.setVisible(R.id.tvNote, item.note != null && !item.note.isEmpty());
-        if (item.note != null && !item.note.isEmpty()) {
-            helper.setText(R.id.tvNote, item.note);
-        }
-        ImageView ivThumb = helper.getView(R.id.ivThumb);
-        if (!TextUtils.isEmpty(item.pic)) {
-            Picasso.get()
-                    .load(item.pic)
-                    .transform(new RoundTransformation(MD5.string2MD5(item.pic + "position=" + helper.getLayoutPosition()))
-                            .centerCorp(true)
-                            .override(AutoSizeUtils.mm2px(mContext, 300), AutoSizeUtils.mm2px(mContext, 400))
-                            .roundRadius(AutoSizeUtils.mm2px(mContext, 10), RoundTransformation.RoundType.ALL))
-                    .placeholder(R.drawable.error_loading)
-                    .error(R.drawable.error_loading)
-                    .into(ivThumb);
-        } else {
-            ivThumb.setImageResource(R.drawable.error_loading);
-        }
-        */
     }
 }

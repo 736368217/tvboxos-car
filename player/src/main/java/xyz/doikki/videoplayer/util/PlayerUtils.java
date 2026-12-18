@@ -9,7 +9,6 @@ import android.content.res.Resources;
 import android.graphics.Point;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
-import android.net.TrafficStats;
 import android.os.Build;
 import android.telephony.TelephonyManager;
 import android.util.TypedValue;
@@ -22,10 +21,8 @@ import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -38,20 +35,6 @@ public final class PlayerUtils {
 	private static long lastTotalRxBytes;
     private static long lastTimeStamp;
     private PlayerUtils() {
-    }
-
-    /**
-     * 获取状态栏高度
-     */
-    public static double getStatusBarHeight(Context context) {
-        int statusBarHeight = 0;
-        //获取status_bar_height资源的ID
-        int resourceId = context.getResources().getIdentifier("status_bar_height", "dimen", "android");
-        if (resourceId > 0) {
-            //根据资源ID获取响应的尺寸值
-            statusBarHeight = context.getResources().getDimensionPixelSize(resourceId);
-        }
-        return statusBarHeight;
     }
 
     /**
@@ -140,13 +123,6 @@ public final class PlayerUtils {
      */
     public static int dp2px(Context context, float dpValue) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dpValue, context.getResources().getDisplayMetrics());
-    }
-
-    /**
-     * sp转为px
-     */
-    public static int sp2px(Context context, float dpValue) {
-        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, dpValue, context.getResources().getDisplayMetrics());
     }
 
     /**
@@ -250,15 +226,6 @@ public final class PlayerUtils {
     }
 
     /**
-     * 获取当前系统时间
-     */
-    public static String getCurrentSystemTime() {
-        SimpleDateFormat simpleDateFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
-        Date date = new Date();
-        return simpleDateFormat.format(date);
-    }
-
-    /**
      * 格式化时间
      */
     public static String stringForTime(int timeMs) {
@@ -276,20 +243,6 @@ public final class PlayerUtils {
         } else {
             return String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds);
         }
-    }
-
-    /**
-     * 格式化时间2
-     */
-    public static String seconds2Time(int timeMs) {
-        if (timeMs < 0) {
-            timeMs = 0;
-        }
-        int totalSeconds = timeMs / 1000;
-
-        int seconds = totalSeconds % 60;
-        int minutes = (totalSeconds / 60);
-        return String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds);
     }
 
     public static int safeTimeMs(long timeMs) {
@@ -316,25 +269,6 @@ public final class PlayerUtils {
         return result;
     }
     
-    public static synchronized long getNetSpeed(Context context) {
-        if (context == null) {
-            return 0;
-        }
-        long uidRx = TrafficStats.getUidRxBytes(context.getApplicationInfo().uid);
-        if (uidRx == TrafficStats.UNSUPPORTED || uidRx < 0L) {
-            return 0;
-        }
-        long nowTimeStamp = System.currentTimeMillis();
-        if (lastTimeStamp <= 0L || nowTimeStamp <= lastTimeStamp) {
-            lastTimeStamp = nowTimeStamp;
-            lastTotalRxBytes = uidRx;
-            return 0;
-        }
-        long deltaBytes = Math.max(0L, uidRx - lastTotalRxBytes);
-        long calculationTime = nowTimeStamp - lastTimeStamp;
-        lastTimeStamp = nowTimeStamp;
-        lastTotalRxBytes = uidRx;
-        return (deltaBytes * 1000L) / calculationTime;
-    }
+
     
 }

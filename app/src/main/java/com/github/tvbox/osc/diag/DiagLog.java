@@ -293,7 +293,7 @@ public final class DiagLog {
     }
 
     static boolean putDiagObject(String objectKey, byte[] data, String contentType) {
-        return putPublicObject(objectKey, data, contentType);
+        return putPublicObjectReturningBase(objectKey, data, contentType) != null;
     }
 
     /**
@@ -403,16 +403,6 @@ public final class DiagLog {
         File dir = new File(app.getFilesDir(), "diaglog");
         if (!dir.exists() && !dir.mkdirs()) Log.w(TAG, "无法创建日志目录");
         return dir;
-    }
-
-    private static long totalBytes() {
-        synchronized (FILE_LOCK) {
-            flushWriterLocked();
-            File[] files = dir().listFiles((d, n) -> n.startsWith("part-") && n.endsWith(".log"));
-            long total = 0;
-            if (files != null) for (File f : files) total += f.length();
-            return total;
-        }
     }
 
     /** 追加一行并按需滚动；保持缓冲写入与内存当前片状态，仅在初始化与 256 KiB 滚动时扫描目录。 */
@@ -1009,11 +999,6 @@ public final class DiagLog {
             }
         }
         return null;
-    }
-
-    /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；成功通道记为 activeBase，索引链接随之同源。 */
-    private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
-        return putPublicObjectReturningBase(objectKey, data, contentType) != null;
     }
 
     private static boolean mergeDateIndex(String pinnedBase, String dateKey, JSONObject latest,

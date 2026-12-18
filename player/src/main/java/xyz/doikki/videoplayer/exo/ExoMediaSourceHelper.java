@@ -118,28 +118,8 @@ public final class ExoMediaSourceHelper {
         return mPrefetchEnginesByOwner.containsKey(mPrefetchLock);
     }
 
-    public MediaSource getMediaSource(String uri) {
-        return getMediaSource(mPrefetchLock, uri, null, false, inferContentType(uri, null));
-    }
-
-    public MediaSource getMediaSource(String uri, Map<String, String> headers) {
-        return getMediaSource(mPrefetchLock, uri, headers, false, inferContentType(uri, headers));
-    }
-
     public MediaSource getMediaSource(Object owner, String uri, Map<String, String> headers) {
         return getMediaSource(owner, uri, headers, false, inferContentType(uri, headers));
-    }
-
-    public MediaSource getMediaSource(String uri, boolean isCache) {
-        return getMediaSource(mPrefetchLock, uri, null, isCache, inferContentType(uri, null));
-    }
-
-    public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache) {
-        return getMediaSource(mPrefetchLock, uri, headers, isCache, inferContentType(uri, headers));
-    }
-
-    public MediaSource getHlsMediaSource(String uri, Map<String, String> headers) {
-        return getMediaSource(mPrefetchLock, uri, headers, false, C.TYPE_HLS);
     }
 
     public MediaSource getHlsMediaSource(Object owner, String uri, Map<String, String> headers) {

@@ -204,13 +204,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     /**
-     * 设置{@link #mPlayerContainer}的背景色
-     */
-    public void setPlayerBackgroundColor(int color) {
-        mPlayerContainer.setBackgroundColor(color);
-    }
-
-    /**
      * 开始播放，注意：调用此方法后必须调用{@link #release()}释放播放器，否则会导致内存泄漏
      */
     @Override
@@ -1036,13 +1029,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     /**
-     * 获取当前播放器的状态
-     */
-    public int getCurrentPlayerState() {
-        return mCurrentPlayerState;
-    }
-
-    /**
      * 获取当前的播放状态
      */
     public int getCurrentPlayState() {
@@ -1094,14 +1080,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         mHeaders = headers;
         mVideoSize[0] = 0;
         mVideoSize[1] = 0;
-    }
-
-    /**
-     * 用于播放assets里面的视频文件
-     */
-    public void setAssetFileDescriptor(AssetFileDescriptor fd) {
-        mUrl = null;
-        this.mAssetFileDescriptor = fd;
     }
 
     public void setProgressKey(String key) {
@@ -1524,37 +1502,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
             mOnStateChangeListeners = new ArrayList<>();
         }
         mOnStateChangeListeners.add(listener);
-    }
-
-    /**
-     * 移除某个播放状态监听
-     */
-    public void removeOnStateChangeListener(@NonNull OnStateChangeListener listener) {
-        if (mOnStateChangeListeners != null) {
-            mOnStateChangeListeners.remove(listener);
-        }
-    }
-
-    /**
-     * 设置一个播放状态监听器，播放状态发生变化时将会调用，
-     * 如果你想同时设置多个监听器，推荐 {@link #addOnStateChangeListener(OnStateChangeListener)}。
-     */
-    public void setOnStateChangeListener(@NonNull OnStateChangeListener listener) {
-        if (mOnStateChangeListeners == null) {
-            mOnStateChangeListeners = new ArrayList<>();
-        } else {
-            mOnStateChangeListeners.clear();
-        }
-        mOnStateChangeListeners.add(listener);
-    }
-
-    /**
-     * 移除所有播放状态监听
-     */
-    public void clearOnStateChangeListeners() {
-        if (mOnStateChangeListeners != null) {
-            mOnStateChangeListeners.clear();
-        }
     }
 
     /**

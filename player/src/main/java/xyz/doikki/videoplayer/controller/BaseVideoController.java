@@ -164,24 +164,6 @@ public abstract class BaseVideoController extends FrameLayout
     }
 
     /**
-     * 移除某个控制组件
-     */
-    public void removeControlComponent(IControlComponent component) {
-        removeView(component.getView());
-        mControlComponents.remove(component);
-    }
-
-    /**
-     * 移除所有控制组件
-     */
-    public void removeAllControlComponent() {
-        for (Map.Entry<IControlComponent, Boolean> next : mControlComponents.entrySet()) {
-            removeView(next.getKey().getView());
-        }
-        mControlComponents.clear();
-    }
-
-    /**
      * 移除所有的游离控制组件
      * 关于游离控制组件的定义请看 {@link #addControlComponent(IControlComponent, boolean)} 关于 isDissociate 的解释
      */
@@ -209,15 +191,6 @@ public abstract class BaseVideoController extends FrameLayout
     @CallSuper
     public void setPlayerState(final int playerState) {
         handlePlayerStateChanged(playerState);
-    }
-
-    /**
-     * 设置播放视图自动隐藏超时
-     */
-    public void setDismissTimeout(int timeout) {
-        if (timeout > 0) {
-            mDefaultTimeout = timeout;
-        }
     }
 
     /**

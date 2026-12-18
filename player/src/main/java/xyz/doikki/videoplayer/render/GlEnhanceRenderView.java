@@ -397,7 +397,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         Log.i(TAG, "playback active=" + active + " interp=" + mConfiguration.interpolation);
     }
     public void resetFrameHistory() { mResetHistory.set(true); }
-    public boolean isEnhanceMode() { return mConfiguration.preset.id != 0; }
     public void setVideoEnhanceMode(int mode) {
         if (Looper.myLooper() != Looper.getMainLooper()) { mMain.post(() -> setVideoEnhanceMode(mode)); return; }
         setVideoEnhancements(mode, mConfiguration.superResolution, mConfiguration.interpolation);

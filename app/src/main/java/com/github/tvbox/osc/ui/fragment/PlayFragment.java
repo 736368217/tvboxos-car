@@ -113,7 +113,6 @@ import java.net.URLEncoder;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -168,7 +167,6 @@ public class PlayFragment extends BaseLazyFragment {
     private final List<Cue> exoCues = new ArrayList<>();
     private boolean exoInternalSubtitle;
 
-    private final long videoDuration = -1;
 
     @Override
     protected int getLayoutResID() {

@@ -21,7 +21,6 @@ import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.Proxy;
 import com.google.gson.JsonArray;
-import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
 import org.greenrobot.eventbus.EventBus;
@@ -39,7 +38,6 @@ import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.net.URLDecoder;
-import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -68,7 +66,6 @@ public class RemoteServer extends NanoHTTPD {
     private DataReceiver mDataReceiver;
     private static final long MAX_FORM_BODY_BYTES = 2L * 1024 * 1024;
     private static final long MAX_UPLOAD_BODY_BYTES = 64L * 1024 * 1024;
-    private static final Object DIAG_EXPORT_LOCK = new Object();
     private static final String DIAG_SESSION_TOKEN = generateDiagSessionToken();
 
     private static String generateDiagSessionToken() {
@@ -223,10 +220,7 @@ public class RemoteServer extends NanoHTTPD {
                         return NanoHTTPD.newFixedLengthResponse(Response.Status.FORBIDDEN,
                                 NanoHTTPD.MIME_PLAINTEXT, "diag zip requires X-Diag-Token");
                     }
-                    File zip;
-                    synchronized (DIAG_EXPORT_LOCK) {
-                        zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(mContext);
-                    }
+                    File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(mContext);
                     if (zip != null && zip.isFile()) {
                         try {
                             Response resp = NanoHTTPD.newFixedLengthResponse(
