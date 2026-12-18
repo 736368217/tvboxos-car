@@ -46,15 +46,15 @@ public final class AudioVolumeRoutingHostTest {
             }
         }
         eq(VolumeBoostMath.gestureVolume(1f, 0f, 1000), 1f, "no movement");
-        eq(VolumeBoostMath.gestureVolume(1f, 50f, 1000), 1.05f, "up one detent");
-        eq(VolumeBoostMath.gestureVolume(1f, -50f, 1000), .95f, "down one detent");
-        eq(VolumeBoostMath.gestureVolume(.97f, 50f, 1000), 1f, "legacy percent snapped");
+        eq(VolumeBoostMath.gestureVolume(1f, 10f, 1000), 1.01f, "up one detent");
+        eq(VolumeBoostMath.gestureVolume(1f, -10f, 1000), .99f, "down one detent");
+        eq(VolumeBoostMath.gestureVolume(.97f, 50f, 1000), 1.02f, "legacy percent preserved");
         eq(VolumeBoostMath.gestureVolume(2f, 1000f, 1000), 3f, "one full-screen gesture from 200% reaches 300%");
         eq(VolumeBoostMath.gestureVolume(5f, 1000f, 1000), 5f, "upper clamp 500%");
         eq(VolumeBoostMath.gestureVolume(0f, -1000f, 1000), 0f, "lower clamp");
         for (int dy = -2400; dy <= 2400; dy++) {
             float value = VolumeBoostMath.gestureVolume(1f, dy, 1620);
-            eq(Math.round(value * 100) % 5, 0, "every gesture result is a 5% detent");
+            eq(value, Math.round(value * 100) / 100f, "whole percentage step");
         }
         System.out.println("AudioVolumeRoutingHostTest PASS (" + checks + " checks)");
     }

@@ -923,6 +923,8 @@ public class PlayFragment extends BaseLazyFragment {
         requireActivity().runOnUiThread(new Runnable() { //影魔
             @Override
             public void run() {
+                if (!isAdded() || getView() == null) return;
+                if (mController != null) mController.setFragmentTipVisible(true);
                 mPlayLoadTip.setText(msg);
                 mPlayLoadTip.setVisibility(View.VISIBLE);
                 mPlayLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
@@ -939,6 +941,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void hideTip() {
+        if (mController != null) mController.setFragmentTipVisible(false);
         mPlayLoadTip.setVisibility(View.GONE);
         mPlayLoading.setVisibility(View.GONE);
         mPlayLoadErr.setVisibility(View.GONE);
@@ -1062,7 +1065,7 @@ public class PlayFragment extends BaseLazyFragment {
                         mController.hidePauseRoot();
                         boolean reusePlayer = !forceExoPlayer && mVideoView.getMediaPlayer() != null
                                 && mVideoView.isRenderViewCompatibleWithFactory();
-                        if (!reusePlayer) hideTip();
+                        hideTip(); // Hand off to the buffering HUD even when reusing Exo.
                         if (!reusePlayer && mVideoView.getMediaPlayer() != null) {
                             mVideoView.release();
                         }

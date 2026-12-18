@@ -187,6 +187,11 @@ public final class SmartMediaDns implements Dns {
         return ordered;
     }
 
+    public boolean hasActiveFallback(String hostname) {
+        Long until = fallbackModeUntilMs.get(normalizeHost(hostname));
+        return until != null && until > clock.nowMs();
+    }
+
     public void reportFailure(String hostname, String ipAddress) {
         if (hostname == null || ipAddress == null || ipAddress.isEmpty()) return;
         long now = clock.nowMs();

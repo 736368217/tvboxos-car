@@ -419,6 +419,29 @@ public class OkGoHelper {
         }
     }
 
+    private static volatile OkHttpClient siteClient;
+
+    public static OkHttpClient getSiteClient() { return siteClient; }
+
+    // Keep the shared dispatcher (tag cancellation), cookies, proxy rules and CDN policy.
+    private static OkHttpClient buildSiteClient(OkHttpClient base) {
+        xyz.doikki.videoplayer.exo.SmartMediaDns dns = new xyz.doikki.videoplayer.exo.SmartMediaDns(
+                base.dns(), createDirectDohFallbackDns(), null);
+        return base.newBuilder().dns(dns).eventListenerFactory(dns.createEventListenerFactory())
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .addInterceptor(chain -> {
+                    okhttp3.Request request = chain.request();
+                    try {
+                        return chain.proceed(request);
+                    } catch (java.net.ConnectException | java.net.SocketTimeoutException failure) {
+                        // connectFailed has updated DNS ranking. Never replay a POST or a cancelled call.
+                        if (chain.call().isCanceled() || !"GET".equals(request.method())
+                                || !dns.hasActiveFallback(request.url().host())) throw failure;
+                        return chain.proceed(request);
+                    }
+                }).build();
+    }
+
     static volatile OkHttpClient defaultClient = null;
     static volatile OkHttpClient noRedirectClient = null;
 
@@ -473,6 +496,7 @@ public class OkGoHelper {
         okHttpClient.dispatcher().setMaxRequestsPerHost(10);
         OkGo.getInstance().setOkHttpClient(okHttpClient);
 
+        siteClient = buildSiteClient(okHttpClient);
         defaultClient = okHttpClient;
         noRedirectClient = okHttpClient.newBuilder()
                 .followRedirects(false)
@@ -518,6 +542,7 @@ public class OkGoHelper {
         okHttpClient.dispatcher().setMaxRequestsPerHost(10);
         OkGo.getInstance().setOkHttpClient(okHttpClient);
 
+        siteClient = buildSiteClient(okHttpClient);
         defaultClient = okHttpClient;
         noRedirectClient = okHttpClient.newBuilder()
                 .followRedirects(false)

@@ -329,7 +329,7 @@ public class VodController extends BaseController {
                 mPlayLoadNetSpeedRightTop.setText(speedText);
                 net_play_speed.setText(speedText);
             }
-            if (mIsBufferingState && !previewMode) {
+            if (mIsBufferingState && !previewMode && !fragmentTipVisible) {
                 if (mBufferingHud != null) mBufferingHud.setVisibility(VISIBLE);
                 if (mPlayLoadNetSpeed != null) {
                     mPlayLoadNetSpeed.setText("缓冲中 · " + speedText);
@@ -2096,13 +2096,24 @@ public class VodController extends BaseController {
         if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
     }
 
+    private boolean fragmentTipVisible;
+
+    public void setFragmentTipVisible(boolean visible) {
+        fragmentTipVisible = visible;
+        if (visible) {
+            if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
+            if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
+            if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
+        }
+    }
+
     private void showBufferingHud() {
         if (!mIsBufferingState) {
             mIsBufferingState = true;
             mBufferingStartMs = SystemClock.elapsedRealtime();
             if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
         }
-        if (previewMode) {
+        if (previewMode || fragmentTipVisible) {
             if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
             if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
             if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);

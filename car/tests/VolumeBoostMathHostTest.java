@@ -51,7 +51,7 @@ public final class VolumeBoostMathHostTest {
         eq(VolumeBoostMath.outputVolume(5f, 1f, true, true), 1f, "PCM AudioTrack stays unity when focused");
         eq(VolumeBoostMath.gestureVolume(4.95f, 1000f, 1000), 5f, "gesture clamps at 500%");
         eq(VolumeBoostMath.gestureVolume(1f, 1000f, 1000), 2f, "one full-screen gesture = +100%");
-        eq(VolumeBoostMath.gestureVolume(1f, 30f, 1000), 1.05f, "5% detent");
+        eq(VolumeBoostMath.gestureVolume(1f, 30f, 1000), 1.03f, "1% detent");
         eq(VolumeBoostMath.clampGain(Float.NaN), 0f, "NaN clamps to floor");
 
         System.out.println("VolumeBoostMathHostTest PASS (" + checks + " checks)");

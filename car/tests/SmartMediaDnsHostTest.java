@@ -149,6 +149,7 @@ public final class SmartMediaDnsHostTest {
 
         // Fake-IP connect failure must immediately activate DoH fallback and short-circuit delegate.lookup().
         dns.reportFailure("akua.example.com", "198.18.0.5");
+        check(dns.hasActiveFallback("akua.example.com"), "failed Fake-IP permits site recovery");
         List<InetAddress> recovered = dns.lookup("akua.example.com");
         check(fallbackCalls.get() == 1, "Fake-IP failure activates DoH fallback");
         check(delegateCalls.get() == 2,

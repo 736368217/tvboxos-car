@@ -26,10 +26,10 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 public class Connect {
-    static OkHttpClient client;
+
     
     public static Call to(String url, Req req) {
-        client = OkGoHelper.getDefaultClient();
+        OkHttpClient client = OkGoHelper.getSiteClient();
         return client.newCall(getRequest(url, req, Headers.of(req.getHeader())));
     }    
 
@@ -106,6 +106,7 @@ public class Connect {
     }
     public static void cancelByTag(Object tag) {
         try {
+            OkHttpClient client = OkGoHelper.getSiteClient();
             if (client != null) {
                 for (Call call : client.dispatcher().queuedCalls()) {
                     if (tag.equals(call.request().tag())) {
