@@ -101,6 +101,17 @@ public final class PlaybackSession {
         PlaybackSnapshot.clear(context);
     }
 
+    /** Synchronously invalidate recovery and snapshot before process exit or critical teardown. */
+    public static void clearSync(Context ctx) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putBoolean(KEY_USER_EXIT, true)
+                .putBoolean(KEY_ACTIVE, false)
+                .putBoolean(KEY_FOREGROUND, false)
+                .putBoolean(KEY_RESTORING, false)
+                .putLong(KEY_POSITION, 0).commit();
+        PlaybackSnapshot.clearSync(ctx);
+    }
+
     public static boolean isActive(Context context) {
         return context != null && prefs(context).getBoolean(KEY_ACTIVE, false)
                 && !prefs(context).getBoolean(KEY_USER_EXIT, false);

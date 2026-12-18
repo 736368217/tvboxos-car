@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -6,12 +7,14 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
+import xyz.doikki.videoplayer.exo.HlsPrefetchDataSource;
 import xyz.doikki.videoplayer.exo.HlsVodPlaylistParser;
 
 /**
- * Host JVM regression guard for r115 parallel HTTP/1.1 HLS segment prefetch & SmartMediaDns:
- * - Verifies VOD playlist parsing (relative, root-relative, query params, absolute URLs).
+ * Host JVM regression guard for r115-r118 parallel HTTP/1.1 HLS segment prefetch & SmartMediaDns:
+ * - Verifies VOD playlist parsing (relative, root-relative, query params, absolute URLs, CJK/spaces/brackets).
  * - Verifies master playlists, live streams (no ENDLIST/VOD), and BYTERANGE playlists safely bypass.
+ * - Verifies HlsPrefetchDataSource.looksLikePlaylistUri() distinguishes .ts?token= with m3u8 in path vs .m3u8?token=.
  * - Verifies OkGoHelper builds a dedicated HTTP/1.1 multi-connection prefetch client with SmartMediaDns.
  * - Verifies ExoMediaSourceHelper wires HlsPrefetchDataSource and ExoMediaPlayer closes sessions on reset/release.
  */
@@ -77,6 +80,59 @@ public final class HlsPrefetchHostTest {
                 + "#EXTINF:4.0,\n0.ts\n#EXTINF:4.0,\n1.ts\n#EXTINF:4.0,\n2.ts\n#EXTINF:4.0,\n3.ts\n";
         check(HlsVodPlaylistParser.parseVodMediaPlaylist("https://vod.example/v.m3u8", vodTagOnly).size() == 4,
                 "PLAYLIST-TYPE:VOD should be accepted");
+
+        // 5b. r118: CJK, spaces, and brackets in base/segment URLs resolve cleanly without URI.create crash,
+        // while preserving valid IPv6 authority brackets.
+        String cjkM3u8 = "#EXTM3U\n"
+                + "#EXT-X-VERSION:3\n"
+                + "#EXTINF:4.0,\n"
+                + "片段 [01].ts\n"
+                + "#EXTINF:4.0,\n"
+                + "sub dir/第 2 段.ts?tag=[hd]\n"
+                + "#EXTINF:4.0,\n"
+                + "/根路径/seg 03[a].ts\n"
+                + "#EXTINF:4.0,\n"
+                + "https://cdn.example.com/动漫 [1080p]/04.ts\n"
+                + "#EXT-X-ENDLIST\n";
+        List<String> cjkSegs = HlsVodPlaylistParser.parseVodMediaPlaylist(
+                "https://cdn.example.com/番剧 [2026]/第 1 集/playlist.m3u8", cjkM3u8);
+        check(cjkSegs.size() == 4, "CJK/space/bracket VOD playlist resolves 4 segments, got " + cjkSegs.size());
+        check(cjkSegs.get(0).startsWith("https://cdn.example.com/") && cjkSegs.get(0).endsWith("%5B01%5D.ts")
+                && !cjkSegs.get(0).contains(" "), "relative CJK+space+bracket encoded: " + cjkSegs.get(0));
+        check(cjkSegs.get(1).contains("sub%20dir/") && cjkSegs.get(1).contains("?tag=%5Bhd%5D"),
+                "nested space+CJK+query bracket encoded: " + cjkSegs.get(1));
+        check(cjkSegs.get(2).contains("/seg%2003%5Ba%5D.ts"),
+                "root-relative CJK+space+bracket encoded: " + cjkSegs.get(2));
+        check(cjkSegs.get(3).contains("%5B1080p%5D/04.ts") && !cjkSegs.get(3).contains(" "),
+                "absolute CJK+space+bracket encoded: " + cjkSegs.get(3));
+
+        List<String> ipv6Segs = HlsVodPlaylistParser.parseVodMediaPlaylist(
+                "http://[2001:db8::1]:8080/hls/playlist.m3u8", vodTagOnly);
+        check(ipv6Segs.size() == 4 && ipv6Segs.get(0).equals("http://[2001:db8::1]:8080/hls/0.ts"),
+                "IPv6 authority brackets preserved: " + (ipv6Segs.isEmpty() ? "empty" : ipv6Segs.get(0)));
+
+        // 5c. r118: HlsPrefetchDataSource.looksLikePlaylistUri() via reflection
+        Method looksLikePlaylist = HlsPrefetchDataSource.class.getDeclaredMethod(
+                "looksLikePlaylistUri", String.class, String.class);
+        looksLikePlaylist.setAccessible(true);
+        check(!(Boolean) looksLikePlaylist.invoke(null,
+                "https://cdn.example.com/m3u8/0001.ts?token=abc", null),
+                ".ts?token=abc with m3u8 in path must NOT look like playlist");
+        check(!(Boolean) looksLikePlaylist.invoke(null,
+                "https://cdn.example.com/m3u8/seg01.m4s?token=m3u8", null),
+                ".m4s with m3u8 in path/query must NOT look like playlist");
+        check(!(Boolean) looksLikePlaylist.invoke(null,
+                "https://cdn.example.com/m3u8/enc.key?token=abc", null),
+                ".key with m3u8 in path must NOT look like playlist");
+        check((Boolean) looksLikePlaylist.invoke(null,
+                "https://cdn.example.com/vod/index.m3u8?token=abc", null),
+                ".m3u8?token=abc MUST look like playlist");
+        check((Boolean) looksLikePlaylist.invoke(null,
+                "https://cdn.example.com/stream/play?type=hls&id=42", null),
+                "type=hls query param MUST look like playlist");
+        check((Boolean) looksLikePlaylist.invoke(null,
+                "https://cdn.example.com/opaque/stream123", "https://cdn.example.com/opaque/stream123"),
+                "exact initialPlaylistUri match MUST look like playlist");
 
         // 6. Wiring invariants across OkGoHelper, ExoMediaSourceHelper, ExoMediaPlayer, HlsPrefetchEngine, SmartMediaDns
         String okGo = read(root.resolve("app/src/main/java/com/github/tvbox/osc/util/OkGoHelper.java"));

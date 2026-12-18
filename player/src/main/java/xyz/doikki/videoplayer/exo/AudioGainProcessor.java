@@ -87,8 +87,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     }
 
     @Override protected void onFlush() {
-        applied = null;
-        dynamics.reset();
+        dynamics.resetStreamBuffers();
         lastAppliedGain = 1f;
         if (inputAudioFormat != AudioFormat.NOT_SET) {
             int blockSamples = Math.max(1, inputAudioFormat.sampleRate / 100) * inputAudioFormat.channelCount;
@@ -97,6 +96,8 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     }
 
     @Override protected void onReset() {
+        applied = null;
+        dynamics.reset();
         queueCalls = 0;
         lastReportNs = 0;
     }
@@ -107,7 +108,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         Signal signal = requested;
         boolean changed = signal != applied;
         if (changed) {
-            dynamics.reset();
+            dynamics.resetSource();
             applied = signal;
         }
         Mode mode = signal.mode;
@@ -119,6 +120,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         if (mode == Mode.ORIGINAL) {
             output.put(input);
             output.flip();
+            updateBypassOutputRms(output, bytes);
             lastAppliedGain = 1f;
             if (report) log("queue n=" + queueCalls + " mode=" + mode + " bypass=true bytes=" + bytes);
             return;
@@ -128,6 +130,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         if (mode == Mode.OFF && userGain == 1f) {
             output.put(input);
             output.flip();
+            updateBypassOutputRms(output, bytes);
             lastAppliedGain = 1f;
             if (report) log("queue n=" + queueCalls + " mode=" + mode + " user=1.0 bytes=" + bytes);
             return;
@@ -162,9 +165,9 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
                     output.putShort((short) quantized);
                     value = quantized / PCM16_SCALE;
                 }
+                outputPower += (double) value * value;
                 if (report) {
                     outputPeak = Math.max(outputPeak, Math.abs(value));
-                    outputPower += (double) value * value;
                 }
             }
             remaining -= count;
@@ -173,20 +176,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         output.flip();
         lastAppliedGain = appliedGain;
         if (frames > 0 && channels > 0) {
-            double blockPower = 0d;
-            if (report && outputPower > 0d) {
-                blockPower = outputPower / (frames * (double) channels);
-            } else {
-                int scLen = Math.min(scratch.length, Math.max(1, rate / 100) * channels);
-                int stride = Math.max(1, scLen / 64);
-                int n = 0;
-                for (int i = 0; i < scLen; i += stride) {
-                    float v = scratch[i];
-                    blockPower += (double) v * v;
-                    n++;
-                }
-                if (n > 0) blockPower /= n;
-            }
+            double blockPower = outputPower / (frames * (double) channels);
             latestOutputRmsDb = (float) (10d * Math.log10(Math.max(1e-10, blockPower)));
             latestOutputTimeMs = System.currentTimeMillis();
         }
@@ -202,6 +192,29 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
                     + " inPeak=" + inputPeak + " outPeak=" + outputPeak
                     + " rmsRatio=" + (inputPower > 0d ? Math.sqrt(outputPower / inputPower) : 0d)
                     + extra);
+        }
+    }
+
+    private void updateBypassOutputRms(ByteBuffer buf, int bytes) {
+        if (bytes <= 0 || inputAudioFormat == AudioFormat.NOT_SET) return;
+        boolean floats = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT;
+        int sampleBytes = floats ? 4 : 2;
+        int totalSamples = bytes / sampleBytes;
+        if (totalSamples <= 0) return;
+        int stride = Math.max(1, totalSamples / 64);
+        double power = 0d;
+        int n = 0;
+        int startPos = buf.position();
+        for (int i = 0; i < totalSamples; i += stride) {
+            int byteOffset = startPos + i * sampleBytes;
+            float v = floats ? buf.getFloat(byteOffset) : (buf.getShort(byteOffset) / PCM16_SCALE);
+            if (Float.isNaN(v) || Float.isInfinite(v)) v = 0f;
+            power += (double) v * v;
+            n++;
+        }
+        if (n > 0) {
+            latestOutputRmsDb = (float) (10d * Math.log10(Math.max(1e-10, power / n)));
+            latestOutputTimeMs = System.currentTimeMillis();
         }
     }
 

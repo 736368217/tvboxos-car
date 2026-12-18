@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -273,13 +274,22 @@ public final class HlsPrefetchDataSource extends BaseDataSource {
         if (initialPlaylistUri != null && initialPlaylistUri.equals(uri)) {
             return true;
         }
-        String lower = uri.toLowerCase();
-        // Exclude obvious segment extensions
-        if (lower.endsWith(".ts") || lower.endsWith(".m4s") || lower.endsWith(".mp4")
-                || lower.endsWith(".aac") || lower.endsWith(".key")) {
+        String lower = uri.toLowerCase(Locale.ROOT);
+        String pathOnly = lower;
+        int qIdx = pathOnly.indexOf('?');
+        if (qIdx >= 0) {
+            pathOnly = pathOnly.substring(0, qIdx);
+        }
+        int fIdx = pathOnly.indexOf('#');
+        if (fIdx >= 0) {
+            pathOnly = pathOnly.substring(0, fIdx);
+        }
+        // Exclude obvious segment extensions (even when query params are present, e.g. 0001.ts?token=...)
+        if (pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s") || pathOnly.endsWith(".mp4")
+                || pathOnly.endsWith(".aac") || pathOnly.endsWith(".key")) {
             return false;
         }
-        return lower.contains(".m3u8") || lower.contains("m3u8") || lower.contains("type=hls")
-                || lower.contains("format=hls");
+        return pathOnly.contains(".m3u8") || pathOnly.contains("m3u8")
+                || lower.contains("type=hls") || lower.contains("format=hls");
     }
 }

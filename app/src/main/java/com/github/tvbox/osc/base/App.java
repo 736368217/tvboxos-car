@@ -91,7 +91,9 @@ public class App extends MultiDexApplication {
             @Override public void onActivityPaused(Activity activity) { }
             @Override public void onActivityCreated(Activity activity, Bundle state) { }
             @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) { }
-            @Override public void onActivityDestroyed(Activity activity) { }
+            @Override public void onActivityDestroyed(Activity activity) {
+                com.github.tvbox.osc.update.UpdateDialog.onActivityDestroyed(activity);
+            }
         });
     }
 

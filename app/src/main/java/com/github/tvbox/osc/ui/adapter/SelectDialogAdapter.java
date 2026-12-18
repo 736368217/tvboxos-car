@@ -63,7 +63,9 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
 
     public void setData(List<T> newData, int defaultSelect) {
         data.clear();
-        data.addAll(newData);
+        if (newData != null) {
+            data.addAll(newData);
+        }
         select = defaultSelect;
         notifyDataSetChanged();
     }
@@ -95,12 +97,19 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
         holder.itemView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (position == select)
+                int adapterPos = holder.getAdapterPosition();
+                if (adapterPos == RecyclerView.NO_POSITION || adapterPos < 0 || adapterPos >= data.size()) {
                     return;
+                }
+                if (adapterPos == select)
+                    return;
+                int oldSelect = select;
+                select = adapterPos;
+                if (oldSelect >= 0 && oldSelect < data.size()) {
+                    notifyItemChanged(oldSelect);
+                }
                 notifyItemChanged(select);
-                select = position;
-                notifyItemChanged(select);
-                dialogInterface.click(value, position);
+                dialogInterface.click(data.get(adapterPos), adapterPos);
             }
         });
     }

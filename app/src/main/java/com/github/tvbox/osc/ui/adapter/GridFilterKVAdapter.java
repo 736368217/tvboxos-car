@@ -49,6 +49,9 @@ public class GridFilterKVAdapter extends BaseQuickAdapter<String, BaseViewHolder
     protected void convert(BaseViewHolder helper, String item) {
         int pos = helper.getAdapterPosition();
         if (pos == RecyclerView.NO_POSITION) {
+            pos = helper.getLayoutPosition();
+        }
+        if (pos == RecyclerView.NO_POSITION) {
             pos = getData().indexOf(item);
         }
         String itemKey = getKeyAt(pos);
@@ -58,6 +61,5 @@ public class GridFilterKVAdapter extends BaseQuickAdapter<String, BaseViewHolder
         valueTv.setSelected(isSelected);
         valueTv.getPaint().setFakeBoldText(isSelected);
         valueTv.setTextColor(ContextCompat.getColor(mContext, R.color.color_FFFFFF));
-        valueTv.invalidate();
     }
 }

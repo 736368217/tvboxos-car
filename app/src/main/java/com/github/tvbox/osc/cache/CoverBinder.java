@@ -113,6 +113,7 @@ public final class CoverBinder {
             view.setImageBitmap(cached);
             return;
         }
+        view.setImageDrawable(null);
 
         // 2. 磁盘查找与 BitmapFactory.decodeFile 全部下沉到有界 2 线程守护池。
         final Context appCtx = view.getContext().getApplicationContext();
@@ -189,6 +190,10 @@ public final class CoverBinder {
             ImageView v = viewRef.get();
             if (v == null || !token.equals(v.getTag(com.github.tvbox.osc.R.id.ivThumb))) return;
             if (bitmap.isRecycled()) return;
+            try {
+                Glide.with(v).clear(v);
+            } catch (Throwable ignored) {
+            }
             v.setScaleType(ImageView.ScaleType.CENTER_CROP);
             v.setImageBitmap(bitmap);
         });

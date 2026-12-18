@@ -75,30 +75,6 @@ public abstract class BaseController extends BaseVideoController implements Gest
     public BaseController(@NonNull Context context) {
         super(context);
         mAppVolume = loadAppVolume();
-        mHandler = new Handler(new Handler.Callback() {
-            @Override
-            public boolean handleMessage(@NonNull Message msg) {
-                int what = msg.what;
-                switch (what) {
-                    case 100: { // 亮度+音量调整
-                        mSlideInfo.setVisibility(VISIBLE);
-                        mSlideInfo.setText(msg.obj.toString());
-                        break;
-                    }
-
-                    case 101: { // 亮度+音量调整 关闭
-                        mSlideInfo.setVisibility(GONE);
-                        break;
-                    }
-                    default: {
-                        if (mHandlerCallback != null)
-                            mHandlerCallback.callback(msg);
-                        break;
-                    }
-                }
-                return false;
-            }
-        });
     }
 
     public BaseController(@NonNull Context context, @Nullable AttributeSet attrs) {
@@ -119,6 +95,36 @@ public abstract class BaseController extends BaseVideoController implements Gest
     @Override
     protected void initView() {
         super.initView();
+        if (mHandler == null) {
+            mHandler = new Handler(android.os.Looper.getMainLooper(), new Handler.Callback() {
+                @Override
+                public boolean handleMessage(@NonNull Message msg) {
+                    int what = msg.what;
+                    switch (what) {
+                        case 100: { // 亮度+音量调整
+                            if (mSlideInfo != null) {
+                                mSlideInfo.setVisibility(VISIBLE);
+                                mSlideInfo.setText(msg.obj == null ? "" : msg.obj.toString());
+                            }
+                            break;
+                        }
+
+                        case 101: { // 亮度+音量调整 关闭
+                            if (mSlideInfo != null) {
+                                mSlideInfo.setVisibility(GONE);
+                            }
+                            break;
+                        }
+                        default: {
+                            if (mHandlerCallback != null)
+                                mHandlerCallback.callback(msg);
+                            break;
+                        }
+                    }
+                    return false;
+                }
+            });
+        }
         mAudioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         mGestureDetector = new GestureDetector(getContext(), this);
         setOnTouchListener(this);
@@ -176,7 +182,9 @@ public abstract class BaseController extends BaseVideoController implements Gest
     @Override
     protected void setProgress(int duration, int position) {
         super.setProgress(duration, position);
-        mPauseTime.setText(PlayerUtils.stringForTime(position) + " / " + PlayerUtils.stringForTime(duration));
+        if (mPauseTime != null) {
+            mPauseTime.setText(PlayerUtils.stringForTime(position) + " / " + PlayerUtils.stringForTime(duration));
+        }
     }
 
     @Override
@@ -184,31 +192,22 @@ public abstract class BaseController extends BaseVideoController implements Gest
         super.onPlayStateChanged(playState);
         switch (playState) {
             case VideoView.STATE_IDLE:
-                mPauseRoot.setVisibility(GONE);
-                mLoading.setVisibility(GONE);
-                break;
             case VideoView.STATE_PLAYING:
-                mPauseRoot.setVisibility(GONE);
-                mLoading.setVisibility(GONE);
-                break;
-            case VideoView.STATE_PAUSED:
-                mPauseRoot.setVisibility(VISIBLE);
-                mLoading.setVisibility(GONE);
-                break;
             case VideoView.STATE_PREPARED:
             case VideoView.STATE_ERROR:
             case VideoView.STATE_BUFFERED:
-                mPauseRoot.setVisibility(GONE);
-                mLoading.setVisibility(GONE);
+            case VideoView.STATE_PLAYBACK_COMPLETED:
+                if (mPauseRoot != null) mPauseRoot.setVisibility(GONE);
+                if (mLoading != null) mLoading.setVisibility(GONE);
+                break;
+            case VideoView.STATE_PAUSED:
+                if (mPauseRoot != null) mPauseRoot.setVisibility(VISIBLE);
+                if (mLoading != null) mLoading.setVisibility(GONE);
                 break;
             case VideoView.STATE_PREPARING:
             case VideoView.STATE_BUFFERING:
-                mPauseRoot.setVisibility(GONE);
-                mLoading.setVisibility(VISIBLE);
-                break;
-            case VideoView.STATE_PLAYBACK_COMPLETED:
-                mLoading.setVisibility(GONE);
-                mPauseRoot.setVisibility(GONE);
+                if (mPauseRoot != null) mPauseRoot.setVisibility(GONE);
+                if (mLoading != null) mLoading.setVisibility(VISIBLE);
                 break;
         }
     }
@@ -435,7 +434,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
 
     protected void slideToChangePosition(float deltaX) {
         deltaX = -deltaX;
-        int width = getMeasuredWidth();
+        int width = Math.max(1, getMeasuredWidth());
         int duration = PlayerUtils.safeTimeMs(mControlWrapper.getDuration());
         int currentPosition = PlayerUtils.safeTimeMs(mControlWrapper.getCurrentPosition());
         int position = (int) (deltaX / width * 120000 + currentPosition);
@@ -460,7 +459,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
         if (activity == null) return;
         Window window = activity.getWindow();
         WindowManager.LayoutParams attributes = window.getAttributes();
-        int height = getMeasuredHeight();
+        int height = Math.max(1, getMeasuredHeight());
         if (mBrightness == -1.0f) mBrightness = 0.5f;
         float brightness = deltaY * 2 / height * 1.0f + mBrightness;
         if (brightness < 0) {

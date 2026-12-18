@@ -8,6 +8,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -42,6 +43,8 @@ public final class SmartMediaDns implements Dns {
         long nowMs();
     }
 
+    private static final Clock MONOTONIC_CLOCK = () -> System.nanoTime() / 1_000_000L;
+
     private static final class CacheEntry {
         final List<InetAddress> addresses;
         final long expiresAtMs;
@@ -62,7 +65,7 @@ public final class SmartMediaDns implements Dns {
     private final ConcurrentHashMap<String, AtomicInteger> cursors = new ConcurrentHashMap<>();
 
     public SmartMediaDns(Dns delegate) {
-        this(delegate, null, System::currentTimeMillis);
+        this(delegate, null, MONOTONIC_CLOCK);
     }
 
     public SmartMediaDns(Dns delegate, Clock clock) {
@@ -72,7 +75,7 @@ public final class SmartMediaDns implements Dns {
     public SmartMediaDns(Dns delegate, Dns fallbackResolver, Clock clock) {
         this.delegate = delegate != null ? delegate : Dns.SYSTEM;
         this.fallbackResolver = fallbackResolver;
-        this.clock = clock != null ? clock : System::currentTimeMillis;
+        this.clock = clock != null ? clock : MONOTONIC_CLOCK;
     }
 
     /** Returns true for RFC 2544 benchmark / Clash Fake-IP addresses ({@code 198.18.0.0/15}). */
@@ -92,46 +95,59 @@ public final class SmartMediaDns implements Dns {
     @Override
     public List<InetAddress> lookup(String hostname) throws UnknownHostException {
         long now = clock.nowMs();
-        String hostKey = hostname != null ? hostname.toLowerCase() : "";
+        String hostKey = normalizeHost(hostname);
 
-        // If a Fake-IP or all system IPs recently failed for this host, prefer direct DoH fallback first.
-        List<InetAddress> fallbackIps = null;
+        // If a Fake-IP or all system IPs recently failed for this host, use direct DoH fallback
+        // directly without blocking on a potentially dead delegate.lookup().
+        boolean fallbackAttempted = false;
+        List<InetAddress> pool = new ArrayList<>();
         Long fbUntil = fallbackModeUntilMs.get(hostKey);
         if (fallbackResolver != null && fbUntil != null) {
             if (fbUntil > now) {
-                fallbackIps = tryResolveFallback(hostname, hostKey, now);
+                fallbackAttempted = true;
+                List<InetAddress> fallbackIps = tryResolveFallback(hostname, hostKey, now);
+                if (fallbackIps != null && !fallbackIps.isEmpty()) {
+                    for (InetAddress addr : fallbackIps) {
+                        if (!isFakeIp(addr) && !pool.contains(addr)) {
+                            pool.add(addr);
+                        }
+                    }
+                }
             } else {
                 fallbackModeUntilMs.remove(hostKey, fbUntil);
             }
         }
 
-        List<InetAddress> resolved = null;
         UnknownHostException primaryError = null;
-        try {
-            resolved = getCachedOrResolve(hostname, now);
-        } catch (UnknownHostException uhe) {
-            primaryError = uhe;
+        if (pool.isEmpty()) {
+            try {
+                List<InetAddress> resolved = getCachedOrResolve(hostname, hostKey, now);
+                if (resolved != null) {
+                    for (InetAddress addr : resolved) {
+                        if (!pool.contains(addr)) {
+                            pool.add(addr);
+                        }
+                    }
+                }
+            } catch (UnknownHostException uhe) {
+                primaryError = uhe;
+            }
         }
 
-        List<InetAddress> pool = new ArrayList<>();
-        if (fallbackIps != null && !fallbackIps.isEmpty()) {
-            for (InetAddress addr : fallbackIps) {
-                if (!isFakeIp(addr)) pool.add(addr);
-            }
-        }
-        if (resolved != null) {
-            for (InetAddress addr : resolved) {
-                if (!pool.contains(addr)) pool.add(addr);
-            }
-        }
         if (pool.isEmpty()) {
-            if (fallbackResolver != null) {
+            if (fallbackResolver != null && !fallbackAttempted) {
                 List<InetAddress> lastChance = tryResolveFallback(hostname, hostKey, now);
                 if (lastChance != null && !lastChance.isEmpty()) {
-                    return lastChance;
+                    for (InetAddress addr : lastChance) {
+                        if (!isFakeIp(addr) && !pool.contains(addr)) {
+                            pool.add(addr);
+                        }
+                    }
                 }
             }
-            throw primaryError != null ? primaryError : new UnknownHostException("Empty DNS result for " + hostname);
+            if (pool.isEmpty()) {
+                throw primaryError != null ? primaryError : new UnknownHostException("Empty DNS result for " + hostname);
+            }
         }
         if (pool.size() <= 1) {
             return pool;
@@ -140,7 +156,7 @@ public final class SmartMediaDns implements Dns {
         List<InetAddress> healthy = new ArrayList<>(pool.size());
         List<InetAddress> penalized = new ArrayList<>();
         for (InetAddress addr : pool) {
-            String key = penaltyKey(hostname, addr.getHostAddress());
+            String key = penaltyKey(hostKey, addr.getHostAddress());
             Long until = penalizedUntilMs.get(key);
             if (until != null && until > now) {
                 penalized.add(addr);
@@ -152,13 +168,20 @@ public final class SmartMediaDns implements Dns {
             }
         }
 
-        List<InetAddress> ordered = new ArrayList<>(pool.size());
-        if (!healthy.isEmpty()) {
-            int start = Math.floorMod(cursorFor(hostname).getAndIncrement(), healthy.size());
-            for (int i = 0; i < healthy.size(); i++) {
-                ordered.add(healthy.get((start + i) % healthy.size()));
+        List<InetAddress> healthyV4 = new ArrayList<>(healthy.size());
+        List<InetAddress> healthyV6 = new ArrayList<>();
+        for (InetAddress addr : healthy) {
+            if (addr instanceof Inet4Address) {
+                healthyV4.add(addr);
+            } else {
+                healthyV6.add(addr);
             }
         }
+
+        int seq = cursorFor(hostKey).getAndIncrement();
+        List<InetAddress> ordered = new ArrayList<>(pool.size());
+        appendRotated(ordered, healthyV4, seq);
+        appendRotated(ordered, healthyV6, seq);
         // Keep penalized IPs at the tail as last-resort fallback so a transient outage never dead-ends.
         ordered.addAll(penalized);
         return ordered;
@@ -167,20 +190,22 @@ public final class SmartMediaDns implements Dns {
     public void reportFailure(String hostname, String ipAddress) {
         if (hostname == null || ipAddress == null || ipAddress.isEmpty()) return;
         long now = clock.nowMs();
-        String hostKey = hostname.toLowerCase();
-        penalizedUntilMs.put(penaltyKey(hostname, ipAddress), now + FAILURE_COOLDOWN_MS);
+        String hostKey = normalizeHost(hostname);
+        penalizedUntilMs.put(penaltyKey(hostKey, ipAddress), now + FAILURE_COOLDOWN_MS);
+        // Evaluate whether all known cached IPs are now penalized BEFORE removing the cache entry.
+        boolean allPenalized = allCachedPenalized(hostKey, now);
         // Evict stale DNS cache immediately so the next retry re-resolves fresh IPs.
-        cache.remove(hostname);
+        cache.remove(hostKey);
         // If a Clash/VPN Fake-IP failed OR all known system IPs for this host are now penalized,
         // activate direct DoH fallback for FAILURE_COOLDOWN_MS so dead Fake-IP routes self-heal.
-        if (fallbackResolver != null && (isFakeIpString(ipAddress) || allCachedPenalized(hostname, now))) {
+        if (fallbackResolver != null && (isFakeIpString(ipAddress) || allPenalized)) {
             fallbackModeUntilMs.put(hostKey, now + FAILURE_COOLDOWN_MS);
         }
     }
 
     public void reportSuccess(String hostname, String ipAddress) {
         if (hostname == null || ipAddress == null || ipAddress.isEmpty()) return;
-        penalizedUntilMs.remove(penaltyKey(hostname, ipAddress));
+        penalizedUntilMs.remove(penaltyKey(normalizeHost(hostname), ipAddress));
     }
 
     public void evictHost(String hostname) {
@@ -188,13 +213,22 @@ public final class SmartMediaDns implements Dns {
             clearCache();
             return;
         }
-        cache.remove(hostname);
-        fallbackCache.remove(hostname.toLowerCase());
+        String hostKey = normalizeHost(hostname);
+        cache.remove(hostKey);
+        fallbackCache.remove(hostKey);
+        fallbackModeUntilMs.remove(hostKey);
+        String prefix = hostKey + "|";
+        for (String key : penalizedUntilMs.keySet()) {
+            if (key.startsWith(prefix)) {
+                penalizedUntilMs.remove(key);
+            }
+        }
     }
 
     public void clearCache() {
         cache.clear();
         fallbackCache.clear();
+        fallbackModeUntilMs.clear();
         penalizedUntilMs.clear();
     }
 
@@ -231,11 +265,11 @@ public final class SmartMediaDns implements Dns {
         };
     }
 
-    private boolean allCachedPenalized(String hostname, long now) {
-        CacheEntry entry = cache.get(hostname);
+    private boolean allCachedPenalized(String hostKey, long now) {
+        CacheEntry entry = cache.get(hostKey);
         if (entry == null || entry.addresses.isEmpty()) return true;
         for (InetAddress addr : entry.addresses) {
-            Long until = penalizedUntilMs.get(penaltyKey(hostname, addr.getHostAddress()));
+            Long until = penalizedUntilMs.get(penaltyKey(hostKey, addr.getHostAddress()));
             if (until == null || until <= now) return false;
         }
         return true;
@@ -257,8 +291,8 @@ public final class SmartMediaDns implements Dns {
         }
     }
 
-    private List<InetAddress> getCachedOrResolve(String hostname, long now) throws UnknownHostException {
-        CacheEntry entry = cache.get(hostname);
+    private List<InetAddress> getCachedOrResolve(String hostname, String hostKey, long now) throws UnknownHostException {
+        CacheEntry entry = cache.get(hostKey);
         if (entry != null && entry.expiresAtMs > now && !entry.addresses.isEmpty()) {
             return entry.addresses;
         }
@@ -276,7 +310,7 @@ public final class SmartMediaDns implements Dns {
             }
         }
         if (!containsFakeIp) {
-            cache.put(hostname, new CacheEntry(unmodifiable, now + CACHE_TTL_MS));
+            cache.put(hostKey, new CacheEntry(unmodifiable, now + CACHE_TTL_MS));
         }
         return unmodifiable;
     }
@@ -297,15 +331,28 @@ public final class SmartMediaDns implements Dns {
         return Collections.unmodifiableList(combined);
     }
 
-    private AtomicInteger cursorFor(String hostname) {
-        AtomicInteger existing = cursors.get(hostname);
+    private static void appendRotated(List<InetAddress> dst, List<InetAddress> src, int seq) {
+        int size = src.size();
+        if (size == 0) return;
+        int start = Math.floorMod(seq, size);
+        for (int i = 0; i < size; i++) {
+            dst.add(src.get((start + i) % size));
+        }
+    }
+
+    private AtomicInteger cursorFor(String hostKey) {
+        AtomicInteger existing = cursors.get(hostKey);
         if (existing != null) return existing;
         AtomicInteger created = new AtomicInteger(0);
-        AtomicInteger prev = cursors.putIfAbsent(hostname, created);
+        AtomicInteger prev = cursors.putIfAbsent(hostKey, created);
         return prev != null ? prev : created;
     }
 
-    private static String penaltyKey(String hostname, String ipAddress) {
-        return hostname.toLowerCase() + "|" + ipAddress;
+    private static String normalizeHost(String hostname) {
+        return hostname != null ? hostname.toLowerCase(Locale.ROOT) : "";
+    }
+
+    private static String penaltyKey(String hostKey, String ipAddress) {
+        return hostKey + "|" + ipAddress;
     }
 }

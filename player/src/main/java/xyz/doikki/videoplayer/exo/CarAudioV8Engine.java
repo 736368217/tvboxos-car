@@ -117,6 +117,13 @@ final class CarAudioV8Engine {
             z2[ch] = b2 * x - a2 * y;
             return y;
         }
+
+        void flushSubnormals() {
+            for (int i = 0; i < z1.length; i++) {
+                if (Math.abs(z1[i]) < 1e-20f) z1[i] = 0f;
+                if (Math.abs(z2[i]) < 1e-20f) z2[i] = 0f;
+            }
+        }
     }
 
     // Filter banks: K-weighting (2 stages) + LR2 250 Hz (LP, HP) + LR2 3500 Hz (LP, HP)
@@ -149,7 +156,7 @@ final class CarAudioV8Engine {
     private float prevGainMid = 1f;
     private float prevGainHigh = 1f;
     private float prevMidLift = 1f;
-    private float noiseAdapt;
+    private volatile float noiseAdapt;
     private float lastReportedGain = 1f;
 
     // 15 ms Lookahead limiter ring buffer + O(1) monotonic deque for sliding window max
@@ -173,7 +180,26 @@ final class CarAudioV8Engine {
         reset();
     }
 
-    void reset() {
+    /** Called on seek/flush: clears lookahead ring, deque, biquad z1/z2, and limiter while preserving noiseAdapt and programDb. */
+    void resetStreamBuffers() {
+        limGain = 1f;
+        ringWritePos = 0;
+        kShelf.reset();
+        kHpf.reset();
+        lp250.reset();
+        hp250.reset();
+        lp3500.reset();
+        hp3500.reset();
+        presence2k4.reset();
+        Arrays.fill(ringPcm, 0f);
+        dequeHead = 0;
+        dequeTail = 0;
+        dequeSize = 0;
+        sampleCounter = 0L;
+    }
+
+    /** Called on source/mode switch: resets program loudness baseline while preserving cabin noiseAdapt. */
+    void resetSource() {
         programDb = TARGET_DB;
         programActiveMs = 0f;
         noSpeechMs = 0f;
@@ -189,23 +215,14 @@ final class CarAudioV8Engine {
         prevGainMid = 1f;
         prevGainHigh = 1f;
         prevMidLift = 1f;
-        noiseAdapt = 0f;
         lastReportedGain = 1f;
-        limGain = 1f;
-        ringWritePos = 0;
-        kShelf.reset();
-        kHpf.reset();
-        lp250.reset();
-        hp250.reset();
-        lp3500.reset();
-        hp3500.reset();
-        presence2k4.reset();
         lastPresenceGainDb = Float.NaN;
-        Arrays.fill(ringPcm, 0f);
-        dequeHead = 0;
-        dequeTail = 0;
-        dequeSize = 0;
-        sampleCounter = 0L;
+        resetStreamBuffers();
+    }
+
+    void reset() {
+        noiseAdapt = 0f;
+        resetSource();
     }
 
     private void ensureConfigured(int rate, int channels, int samples) {
@@ -331,9 +348,20 @@ final class CarAudioV8Engine {
             Arrays.fill(pcm, 0, count, 0f);
             Arrays.fill(ringPcm, 0f);
             dequeHead = 0;
-        dequeTail = 0;
-        dequeSize = 0;
-        sampleCounter = 0L;
+            dequeTail = 0;
+            dequeSize = 0;
+            sampleCounter = 0L;
+            kShelf.reset();
+            kHpf.reset();
+            lp250.reset();
+            hp250.reset();
+            lp3500.reset();
+            hp3500.reset();
+            presence2k4.reset();
+            prevGainLow = 0f;
+            prevGainMid = 0f;
+            prevGainHigh = 0f;
+            prevMidLift = 1f;
             limGain = 1f;
             lastReportedGain = 0f;
             return 0f;
@@ -344,7 +372,10 @@ final class CarAudioV8Engine {
 
         // 1. K-weighting sidechain + LR2 3-band split in a single pass
         double kEnergy = 0d, lowEnergy = 0d, midEnergy = 0d, highEnergy = 0d;
+        double vocalLowEnergy = 0d, vocalMidEnergyAll = 0d, vocalHighEnergy = 0d;
         double vocalMidEnergy = 0d, vocalSideEnergy = 0d;
+        double centerMidEnergy = 0d, surroundMidEnergy = 0d;
+        boolean multichannel = channels >= 6;
         for (int frame = 0; frame < frames; frame++) {
             int base = frame * channels;
             for (int ch = 0; ch < channels; ch++) {
@@ -362,9 +393,24 @@ final class CarAudioV8Engine {
                 midBuf[idx] = mid;
                 highBuf[idx] = high;
 
-                lowEnergy += (double) low * low;
-                midEnergy += (double) mid * mid;
-                highEnergy += (double) high * high;
+                double le = (double) low * low;
+                double me = (double) mid * mid;
+                double he = (double) high * high;
+                lowEnergy += le;
+                midEnergy += me;
+                highEnergy += he;
+
+                if (multichannel && ch != 3) {
+                    // Exclude LFE (ch == 3) from vocalRatio; compare Center (ch == 2) vs surround channels (ch >= 4).
+                    vocalLowEnergy += le;
+                    vocalMidEnergyAll += me;
+                    vocalHighEnergy += he;
+                    if (ch == 2) {
+                        centerMidEnergy += me;
+                    } else if (ch >= 4) {
+                        surroundMidEnergy += me;
+                    }
+                }
             }
             if (channels == 2) {
                 float ml = midBuf[base];
@@ -382,15 +428,25 @@ final class CarAudioV8Engine {
         float midDbRaw = (float) (10d * Math.log10(Math.max(1e-12, midEnergy * invCount)));
         float highDbRaw = (float) (10d * Math.log10(Math.max(1e-12, highEnergy * invCount)));
 
-        double totalBandE = lowEnergy + midEnergy + highEnergy + 1e-12;
-        float vocalRatio = (float) (midEnergy / totalBandE);
-        float centerRatio = channels == 2
-                ? (float) (vocalMidEnergy / (vocalMidEnergy + vocalSideEnergy + 1e-12))
-                : 1.0f;
-        boolean isSpeech = kDb > SPEECH_GATE_DB && vocalRatio > VOCAL_RATIO_MIN
-                && (channels != 2 || centerRatio > CENTER_RATIO_MIN);
-        boolean isSoftSpeech = kDb > SOFT_SPEECH_GATE_DB && vocalRatio > SOFT_VOCAL_RATIO_MIN
-                && (channels != 2 || centerRatio > SOFT_CENTER_RATIO_MIN);
+        double totalBandE = (multichannel
+                ? (vocalLowEnergy + vocalMidEnergyAll + vocalHighEnergy)
+                : (lowEnergy + midEnergy + highEnergy)) + 1e-12;
+        float vocalRatio = (float) ((multichannel ? vocalMidEnergyAll : midEnergy) / totalBandE);
+        float centerRatio;
+        if (channels == 2) {
+            centerRatio = (float) (vocalMidEnergy / (vocalMidEnergy + vocalSideEnergy + 1e-12));
+        } else if (multichannel) {
+            double avgSurroundEnergy = surroundMidEnergy / Math.max(1, channels - 4);
+            centerRatio = (float) (centerMidEnergy / (centerMidEnergy + avgSurroundEnergy + 1e-12));
+        } else {
+            centerRatio = 1.0f;
+        }
+        boolean centerSpeechOk = channels == 2 ? (centerRatio > CENTER_RATIO_MIN)
+                : (!multichannel || centerRatio > 0.45f);
+        boolean centerSoftOk = channels == 2 ? (centerRatio > SOFT_CENTER_RATIO_MIN)
+                : (!multichannel || centerRatio > 0.48f);
+        boolean isSpeech = kDb > SPEECH_GATE_DB && vocalRatio > VOCAL_RATIO_MIN && centerSpeechOk;
+        boolean isSoftSpeech = kDb > SOFT_SPEECH_GATE_DB && vocalRatio > SOFT_VOCAL_RATIO_MIN && centerSoftOk;
 
         float ms = frames * 1000f / safeRate;
         speechProb = follow(speechProb, isSpeech ? 1f : 0f, ms, isSpeech ? 80f : 300f);
@@ -580,7 +636,7 @@ final class CarAudioV8Engine {
                         ? targetLim + (gLim - targetLim) * limAtt
                         : targetLim + (gLim - targetLim) * limRel;
                 if (delPeak * gLim > CEILING) gLim = CEILING / delPeak;
-                if (gLim < 0.9999f) {
+                if (gLim < 1f) {
                     for (int ch = 0; ch < channels; ch++) pcm[base + ch] *= gLim;
                 }
             }
@@ -588,6 +644,14 @@ final class CarAudioV8Engine {
             wPos++;
             if (wPos >= la) wPos = 0;
         }
+
+        kShelf.flushSubnormals();
+        kHpf.flushSubnormals();
+        lp250.flushSubnormals();
+        hp250.flushSubnormals();
+        lp3500.flushSubnormals();
+        hp3500.flushSubnormals();
+        presence2k4.flushSubnormals();
 
         ringWritePos = wPos;
         limGain = gLim;

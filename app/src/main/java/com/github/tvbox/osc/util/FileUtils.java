@@ -16,6 +16,7 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -35,27 +36,43 @@ import java.util.regex.Pattern;
 public class FileUtils {
 
     public static boolean writeSimple(byte[] data, File dst) {
+        if (dst == null || data == null) return false;
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        File tmp = new File(dst.getPath() + ".tmp");
         try {
-            if (dst.exists())
-                dst.delete();
-            BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(dst));
-            bos.write(data);
-            bos.close();
-            return true;
+            try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(tmp))) {
+                bos.write(data);
+                bos.flush();
+            }
+            if (tmp.renameTo(dst)) {
+                return true;
+            }
+            if (dst.exists() && dst.delete() && tmp.renameTo(dst)) {
+                return true;
+            }
+            tmp.delete();
         } catch (IOException e) {
             e.printStackTrace();
+            if (tmp.exists()) {
+                tmp.delete();
+            }
         }
         return false;
     }
 
     public static byte[] readSimple(File src) {
-        try {
-            BufferedInputStream bis = new BufferedInputStream(new FileInputStream(src));
-            int len = bis.available();
-            byte[] data = new byte[len];
-            bis.read(data);
-            bis.close();
-            return data;
+        if (src == null || !src.exists()) return null;
+        try (BufferedInputStream bis = new BufferedInputStream(new FileInputStream(src));
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = bis.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return baos.toByteArray();
         } catch (IOException e) {
             e.printStackTrace();
         }

@@ -33,17 +33,31 @@ public class ConfirmClearDialog extends BaseDialog {
             @Override
             public void onClick(View v) {
                 // if removing all Favorites
-                if (type == "Collect") {
-                    List<VodCollect> vodInfoList = new ArrayList<>();
-                    CollectActivity.collectAdapter.setNewData(vodInfoList);
-                    CollectActivity.collectAdapter.notifyDataSetChanged();
-                    RoomDataManger.deleteVodCollectAll();
+                if ("Collect".equals(type)) {
+                    if (CollectActivity.collectAdapter != null) {
+                        List<VodCollect> vodInfoList = new ArrayList<>();
+                        CollectActivity.collectAdapter.setNewData(vodInfoList);
+                        CollectActivity.collectAdapter.notifyDataSetChanged();
+                    }
+                    new Thread(() -> {
+                        try {
+                            RoomDataManger.deleteVodCollectAll();
+                        } catch (Throwable ignored) {
+                        }
+                    }, "clear-collect-db").start();
                     // if removing all History
-                } else if (type == "History") {
-                    List<VodInfo> vodInfoList = new ArrayList<>();
-                    HistoryActivity.historyAdapter.setNewData(vodInfoList);
-                    HistoryActivity.historyAdapter.notifyDataSetChanged();
-                    RoomDataManger.deleteVodRecordAll();
+                } else if ("History".equals(type)) {
+                    if (HistoryActivity.historyAdapter != null) {
+                        List<VodInfo> vodInfoList = new ArrayList<>();
+                        HistoryActivity.historyAdapter.setNewData(vodInfoList);
+                        HistoryActivity.historyAdapter.notifyDataSetChanged();
+                    }
+                    new Thread(() -> {
+                        try {
+                            RoomDataManger.deleteVodRecordAll();
+                        } catch (Throwable ignored) {
+                        }
+                    }, "clear-history-db").start();
                 }
 
                 ConfirmClearDialog.this.dismiss();

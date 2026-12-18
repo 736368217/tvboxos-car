@@ -30,6 +30,8 @@ public class UpdateDialog extends BaseDialog {
     private static WeakReference<UpdateDialog> CURRENT = new WeakReference<>(null);
     private static final String TAG = "AppUpdate";
     private static AppUpdate.Info pendingAutoInfo;
+    /** 检查代次：手动检查或新静默检查递增，防止过期静默结果覆盖 pendingAutoInfo。 */
+    private static int sCheckGeneration = 0;
 
     private final WeakReference<Activity> hostActivity;
     private final TextView tvVersions, tvNotes, tvHint, tvPercent;
@@ -96,9 +98,12 @@ public class UpdateDialog extends BaseDialog {
                 Log.i(TAG, "auto check skipped (throttled or disabled)");
                 return;
             }
+            final int generation = ++sCheckGeneration;
+            final WeakReference<Activity> activityRef = new WeakReference<>(activity);
             // Silent checks never allocate a Dialog against the HomeActivity window.
             // The result may arrive after playback has covered HomeActivity.
             AppUpdate.check(activity, false, (result, error) -> {
+                if (generation != sCheckGeneration) return;
                 if (error != null) {
                     Log.w(TAG, "silent check error: " + error);
                     return;
@@ -110,14 +115,20 @@ public class UpdateDialog extends BaseDialog {
                     current = com.github.tvbox.osc.base.App.getInstance().getCurrentActivity();
                 } catch (Throwable ignored) {
                 }
-                if (current == null || current.isFinishing() || current.isDestroyed()) current = activity;
-                showPendingIfReady(current);
+                if (current == null || current.isFinishing() || current.isDestroyed()) {
+                    current = activityRef.get();
+                }
+                if (current != null && !current.isFinishing() && !current.isDestroyed()) {
+                    showPendingIfReady(current);
+                }
             });
             return;
         }
+        sCheckGeneration++;
         UpdateDialog existing = CURRENT.get();
         if (existing != null && existing.isShowing()) {
             if (existing.hostActivity.get() == activity) {
+                pendingAutoInfo = null;
                 existing.startCheck(true);
                 return;
             }
@@ -167,6 +178,23 @@ public class UpdateDialog extends BaseDialog {
         dialog.dismiss();
     }
 
+    /** 宿主 Activity 销毁时清理弹窗并停止下载，避免 WindowLeaked 与 Activity 泄漏。 */
+    public static void onActivityDestroyed(Activity activity) {
+        UpdateDialog dialog = CURRENT.get();
+        if (activity == null || dialog == null || dialog.hostActivity.get() != activity) return;
+        dialog.dismissed = true;
+        if (dialog.task != null && dialog.downloading) {
+            dialog.task.cancel();
+        }
+        if (dialog.isShowing()) {
+            try {
+                dialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        CURRENT = new WeakReference<>(null);
+    }
+
     private void startCheck(boolean userInitiated) {
         // 复用已有弹窗实例时，本次可能是「手动检查」，而实例是自动检查建的（fromUser=false）。
         fromUser = userInitiated;
@@ -174,27 +202,29 @@ public class UpdateDialog extends BaseDialog {
             applyStateChecking();
             ensureShown();
         }
+        final WeakReference<UpdateDialog> selfRef = new WeakReference<>(this);
         AppUpdate.check(getContext(), fromUser, (result, error) -> {
-            if (dismissed) return;
+            UpdateDialog self = selfRef.get();
+            if (self == null || self.dismissed) return;
             if (error != null) {
                 Log.w(TAG, "check error: " + error);
-                if (fromUser) {
-                    applyStateError(error);
-                    ensureShown();
+                if (self.fromUser) {
+                    self.applyStateError(error);
+                    self.ensureShown();
                 }
                 return;
             }
-            info = result;
+            self.info = result;
             if (result.hasUpdate) {
-                if (!fromUser && AppUpdate.isSkipped(result.tag)) {
+                if (!self.fromUser && AppUpdate.isSkipped(result.tag)) {
                     Log.i(TAG, "auto check: " + result.tag + " skipped by user");
                     return;
                 }
-                applyStateAvailable();
-                ensureShown();
-            } else if (fromUser) {
-                applyStateUpToDate();
-                ensureShown();
+                self.applyStateAvailable();
+                self.ensureShown();
+            } else if (self.fromUser) {
+                self.applyStateUpToDate();
+                self.ensureShown();
             } else {
                 Log.i(TAG, "auto check: already latest (" + result.localVersion + ")");
             }
@@ -229,26 +259,29 @@ public class UpdateDialog extends BaseDialog {
         // 复制前先探测：车机上裸 GitHub 资产地址经常打不开，直接复制等于给用户一条坏链接。
         // 探测在后台线程完成，这里只负责把结果放进剪贴板。
         tvHint.setText("正在检测可用下载地址…");
+        final WeakReference<UpdateDialog> selfRef = new WeakReference<>(this);
+        final String fallbackPage = info.releasePage;
         AppUpdate.resolveDownloadUrl(info, url -> {
-            if (dismissed) return;
+            UpdateDialog self = selfRef.get();
+            if (self == null || self.dismissed) return;
             String link = url;
             if (link == null || link.length() == 0) {
-                link = info.releasePage;
+                link = fallbackPage;
             }
             if (link == null || link.length() == 0) {
-                Toast.makeText(getContext(), "没有可复制的地址", Toast.LENGTH_SHORT).show();
+                Toast.makeText(self.getContext(), "没有可复制的地址", Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
                 android.content.ClipboardManager manager = (android.content.ClipboardManager)
-                        getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                        self.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
                 if (manager == null) throw new IllegalStateException("no clipboard service");
                 manager.setPrimaryClip(android.content.ClipData.newPlainText("TVBox 更新地址", link));
-                Toast.makeText(getContext(), "下载地址已复制，可粘贴到浏览器", Toast.LENGTH_LONG).show();
-                tvHint.setText("已复制下载地址：" + link);
+                Toast.makeText(self.getContext(), "下载地址已复制，可粘贴到浏览器", Toast.LENGTH_LONG).show();
+                self.tvHint.setText("已复制下载地址：" + link);
             } catch (Exception error) {
                 Log.w(TAG, "copy link failed: " + error);
-                tvHint.setText("复制失败：" + link);
+                self.tvHint.setText("复制失败：" + link);
             }
         });
     }
@@ -267,33 +300,7 @@ public class UpdateDialog extends BaseDialog {
         downloading = true;
         applyStateDownloading();
         ensureShown();
-        task = AppUpdate.download(getContext(), info, new AppUpdate.DownloadCallback() {
-            @Override
-            public void onProgress(long bytes, long total) {
-                if (dismissed) return;
-                int permille = total > 0 ? (int) Math.min(1000L, bytes * 1000L / total) : 0;
-                progress.setProgress(permille);
-                tvPercent.setText(permille / 10 + "%");
-                tvHint.setText(sizeText(bytes) + " / " + sizeText(total));
-            }
-
-            @Override
-            public void onDone(File apk) {
-                if (dismissed) return;
-                downloaded = apk;
-                downloading = false;
-                progress.setProgress(1000);
-                tvPercent.setText("100%");
-                installDownloaded();
-            }
-
-            @Override
-            public void onError(String message) {
-                if (dismissed) return;
-                downloading = false;
-                applyStateError(message);
-            }
-        });
+        task = AppUpdate.download(getContext(), info, new WeakDownloadCallback(this));
     }
 
     private void installDownloaded() {
@@ -363,7 +370,7 @@ public class UpdateDialog extends BaseDialog {
         btnUpdate.setVisibility(View.VISIBLE);
         btnSkip.setVisibility(View.GONE);
         btnManual.setVisibility(View.GONE);
-        btnClose.setText("后台");
+        btnClose.setText("取消并关闭");
     }
 
     private void applyStateError(String message) {
@@ -388,6 +395,8 @@ public class UpdateDialog extends BaseDialog {
     }
 
     private void ensureShown() {
+        Activity host = hostActivity.get();
+        if (host == null || host.isFinishing() || host.isDestroyed()) return;
         if (!dismissed && !isShowing()) show();
     }
 
@@ -412,5 +421,42 @@ public class UpdateDialog extends BaseDialog {
         if (now - lastClickMs < 400L) return false;
         lastClickMs = now;
         return true;
+    }
+
+    private static final class WeakDownloadCallback implements AppUpdate.DownloadCallback {
+        private final WeakReference<UpdateDialog> selfRef;
+
+        WeakDownloadCallback(UpdateDialog dialog) {
+            this.selfRef = new WeakReference<>(dialog);
+        }
+
+        @Override
+        public void onProgress(long bytes, long total) {
+            UpdateDialog self = selfRef.get();
+            if (self == null || self.dismissed) return;
+            int permille = total > 0 ? (int) Math.min(1000L, bytes * 1000L / total) : 0;
+            self.progress.setProgress(permille);
+            self.tvPercent.setText(permille / 10 + "%");
+            self.tvHint.setText(sizeText(bytes) + " / " + sizeText(total));
+        }
+
+        @Override
+        public void onDone(File apk) {
+            UpdateDialog self = selfRef.get();
+            if (self == null || self.dismissed) return;
+            self.downloaded = apk;
+            self.downloading = false;
+            self.progress.setProgress(1000);
+            self.tvPercent.setText("100%");
+            self.installDownloaded();
+        }
+
+        @Override
+        public void onError(String message) {
+            UpdateDialog self = selfRef.get();
+            if (self == null || self.dismissed) return;
+            self.downloading = false;
+            self.applyStateError(message);
+        }
     }
 }

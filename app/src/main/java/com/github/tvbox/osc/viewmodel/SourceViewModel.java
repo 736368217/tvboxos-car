@@ -1624,32 +1624,36 @@ public class SourceViewModel extends ViewModel {
             AbsSortJson sortJson = gson.fromJson(obj, new TypeToken<AbsSortJson>() {
             }.getType());
             AbsSortXml data = sortJson.toAbsSortXml();
-            try {
-                if (obj.has("filters")) {
-                    LinkedHashMap<String, ArrayList<MovieSort.SortFilter>> sortFilters = new LinkedHashMap<>();
-                    JsonObject filters = obj.getAsJsonObject("filters");
-                    for (String key : filters.keySet()) {
+            if (obj.has("filters") && obj.get("filters") != null && obj.get("filters").isJsonObject()) {
+                LinkedHashMap<String, ArrayList<MovieSort.SortFilter>> sortFilters = new LinkedHashMap<>();
+                JsonObject filters = obj.getAsJsonObject("filters");
+                for (String key : filters.keySet()) {
+                    try {
                         ArrayList<MovieSort.SortFilter> sortFilter = new ArrayList<>();
                         JsonElement one = filters.get(key);
+                        if (one == null || one.isJsonNull()) {
+                            continue;
+                        }
                         if (one.isJsonObject()) {
                             sortFilter.add(getSortFilter(one.getAsJsonObject()));
-                        } else {
+                        } else if (one.isJsonArray()) {
                             for (JsonElement ele : one.getAsJsonArray()) {
-                                sortFilter.add(getSortFilter(ele.getAsJsonObject()));
+                                if (ele != null && ele.isJsonObject()) {
+                                    sortFilter.add(getSortFilter(ele.getAsJsonObject()));
+                                }
                             }
                         }
                         sortFilters.put(key, sortFilter);
+                    } catch (Throwable ignored) {
                     }
-                    if (data.classes != null && data.classes.sortList != null) {
-                        for (MovieSort.SortData sort : data.classes.sortList) {
-                            if (sortFilters.containsKey(sort.id) && sortFilters.get(sort.id) != null) {
-                                sort.filters = sortFilters.get(sort.id);
-                            }
+                }
+                if (data.classes != null && data.classes.sortList != null) {
+                    for (MovieSort.SortData sort : data.classes.sortList) {
+                        if (sortFilters.containsKey(sort.id) && sortFilters.get(sort.id) != null) {
+                            sort.filters = sortFilters.get(sort.id);
                         }
                     }
                 }
-            } catch (Throwable th) {
-
             }
             return data;
         } catch (Exception e) {

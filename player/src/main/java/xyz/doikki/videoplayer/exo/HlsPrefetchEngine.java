@@ -2,16 +2,16 @@ package xyz.doikki.videoplayer.exo;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +45,7 @@ public final class HlsPrefetchEngine {
     public static final long DEFAULT_HEDGE_MIN_BPS = 90_000L;
     private static final int MAX_SEGMENT_BYTES = 12 * 1024 * 1024;
     private static final int READ_CHUNK_BYTES = 32 * 1024;
+    private static final int INITIAL_ATTACH_PREFETCH = 2;
 
     public interface Logger {
         void log(String message);
@@ -58,6 +59,10 @@ public final class HlsPrefetchEngine {
         void onNetworkStall(String failedUrl);
     }
 
+    private static long monotonicNowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
+
     /** Progressive-streaming segment buffer shared between background downloader and ExoPlayer reader. */
     public static final class SegmentEntry {
         final int index;
@@ -67,6 +72,7 @@ public final class HlsPrefetchEngine {
         private long contentLength = -1L;
         private boolean completed = false;
         private boolean failed = false;
+        private boolean oversized = false;
         private IOException error = null;
         private boolean cancelled = false;
         private final long createdAtMs;
@@ -84,6 +90,22 @@ public final class HlsPrefetchEngine {
             this.lastProgressMs = nowMs;
         }
 
+        synchronized boolean attachPrimaryCall(Call call) {
+            if (cancelled || failed || completed) {
+                return false;
+            }
+            this.primaryCall = call;
+            return true;
+        }
+
+        synchronized boolean attachHedgeCall(Call call) {
+            if (cancelled || failed || completed) {
+                return false;
+            }
+            this.hedgeCall = call;
+            return true;
+        }
+
         synchronized void setContentLength(long len) {
             if (len > 0 && len <= MAX_SEGMENT_BYTES && contentLength < 0) {
                 contentLength = len;
@@ -97,8 +119,9 @@ public final class HlsPrefetchEngine {
             if (cancelled || completed || failed || len <= 0) return 0;
             int needed = written + len;
             if (needed > MAX_SEGMENT_BYTES) {
+                oversized = true;
                 fail(new IOException("Segment exceeds RAM prefetch cap (" + needed + " bytes)"));
-                return 0;
+                return -1;
             }
             if (needed > data.length) {
                 int nextCap = Math.max(needed, Math.min(MAX_SEGMENT_BYTES, data.length * 2));
@@ -106,7 +129,7 @@ public final class HlsPrefetchEngine {
             }
             System.arraycopy(buf, offset, data, written, len);
             written += len;
-            lastProgressMs = System.currentTimeMillis();
+            lastProgressMs = monotonicNowMs();
             notifyAll();
             return len;
         }
@@ -114,13 +137,17 @@ public final class HlsPrefetchEngine {
         /** Atomic replacement by a faster hedged download that finished first. */
         synchronized boolean replaceFromHedge(byte[] fullBytes, int len) {
             if (cancelled || completed) return false;
-            data = fullBytes;
+            if (len < fullBytes.length && fullBytes.length - len > 64 * 1024) {
+                data = Arrays.copyOf(fullBytes, len);
+            } else {
+                data = fullBytes;
+            }
             written = len;
             contentLength = len;
             completed = true;
             failed = false;
             error = null;
-            lastProgressMs = System.currentTimeMillis();
+            lastProgressMs = monotonicNowMs();
             Call c = primaryCall;
             primaryCall = null;
             if (c != null) {
@@ -137,7 +164,7 @@ public final class HlsPrefetchEngine {
             }
             contentLength = written;
             completed = true;
-            lastProgressMs = System.currentTimeMillis();
+            lastProgressMs = monotonicNowMs();
             Call h = hedgeCall;
             hedgeCall = null;
             if (h != null) {
@@ -177,8 +204,20 @@ public final class HlsPrefetchEngine {
             return failed || cancelled;
         }
 
+        synchronized boolean isOversized() {
+            return oversized;
+        }
+
         public synchronized long getKnownContentLength() {
             return completed ? written : contentLength;
+        }
+
+        synchronized boolean tryAcquireReader() {
+            if (failed || cancelled) {
+                return false;
+            }
+            activeReaders++;
+            return true;
         }
 
         synchronized void acquireReader() {
@@ -224,6 +263,10 @@ public final class HlsPrefetchEngine {
                 return true;
             }
             return false;
+        }
+
+        synchronized void resetHedgeStarted() {
+            hedgeStarted = false;
         }
 
         /**
@@ -282,7 +325,7 @@ public final class HlsPrefetchEngine {
                         return t;
                     }
                 },
-                new ThreadPoolExecutor.DiscardPolicy());
+                new ThreadPoolExecutor.AbortPolicy());
         exec.allowCoreThreadTimeOut(true);
         return exec;
     }
@@ -307,6 +350,7 @@ public final class HlsPrefetchEngine {
     private final AtomicInteger currentIndex = new AtomicInteger(-1);
 
     private final ConcurrentHashMap<Integer, SegmentEntry> cacheByIndex = new ConcurrentHashMap<>();
+    private final Set<Integer> bypassedIndices = ConcurrentHashMap.newKeySet();
     private volatile List<String> segments = Collections.emptyList();
     private volatile Map<String, Integer> urlToIndex = Collections.emptyMap();
     private volatile Map<String, String> requestHeaders = Collections.emptyMap();
@@ -341,8 +385,9 @@ public final class HlsPrefetchEngine {
     }
 
     /**
-     * Parses a VOD HLS media playlist and immediately schedules parallel prefetch of initial segments.
-     * Master playlists, live playlists (no ENDLIST / VOD tag), and BYTERANGE playlists are ignored safely.
+     * Parses a VOD HLS media playlist and schedules parallel prefetch of initial segments.
+     * Master playlists, live playlists (no ENDLIST / VOD tag), BYTERANGE playlists, and playlists
+     * with duplicate segment URLs are ignored safely.
      */
     public int registerPlaylist(String baseUrl, String playlistBody,
                                 String userAgent, Map<String, String> headers) {
@@ -352,9 +397,28 @@ public final class HlsPrefetchEngine {
             return 0;
         }
         Map<String, Integer> indexMap = new HashMap<>(parsed.size() * 2);
+        boolean hasDuplicateUrls = false;
         for (int i = 0; i < parsed.size(); i++) {
-            indexMap.put(parsed.get(i), i);
+            if (indexMap.put(parsed.get(i), i) != null) {
+                hasDuplicateUrls = true;
+                break;
+            }
         }
+
+        // Cancel & clear any existing entries (e.g., on ABR variant switch) before installing the new playlist.
+        boolean wasEmpty = this.segments.isEmpty();
+        clearCacheEntries();
+        consecutiveFailures.set(0);
+        bypassedIndices.clear();
+
+        if (hasDuplicateUrls) {
+            this.segments = Collections.emptyList();
+            this.urlToIndex = Collections.emptyMap();
+            this.currentIndex.set(-1);
+            log("bypass duplicate-url playlist segments=" + parsed.size());
+            return 0;
+        }
+
         this.userAgent = userAgent;
         this.requestHeaders = headers != null ? new HashMap<>(headers) : Collections.emptyMap();
         this.segments = parsed;
@@ -363,7 +427,11 @@ public final class HlsPrefetchEngine {
 
         log("attach segments=" + parsed.size() + " window=" + windowAhead
                 + " workers=" + maxWorkers + " capMB=" + (maxCacheBytes / (1024 * 1024)));
-        scheduleWindow(0);
+        if (wasEmpty) {
+            // Prefetch only the first 2 segments on initial attach so resumed seeks (e.g. idx=183)
+            // do not waste 6 workers downloading 0000.ts..0005.ts before the first seek arrives.
+            scheduleWindow(0, Math.min(INITIAL_ATTACH_PREFETCH, windowAhead));
+        }
         return parsed.size();
     }
 
@@ -379,7 +447,8 @@ public final class HlsPrefetchEngine {
     public int lookupIndex(String url) {
         if (url == null) return -1;
         Integer idx = urlToIndex.get(url);
-        return idx != null ? idx : -1;
+        if (idx == null || bypassedIndices.contains(idx)) return -1;
+        return idx;
     }
 
     /**
@@ -388,7 +457,7 @@ public final class HlsPrefetchEngine {
     public SegmentEntry acquireSegment(String url) {
         if (closed.get() || url == null) return null;
         Integer idxObj = urlToIndex.get(url);
-        if (idxObj == null) return null;
+        if (idxObj == null || bypassedIndices.contains(idxObj)) return null;
         int idx = idxObj;
         int prev = currentIndex.getAndSet(idx);
 
@@ -400,18 +469,21 @@ public final class HlsPrefetchEngine {
         }
 
         SegmentEntry entry = cacheByIndex.get(idx);
-        if (entry != null && !entry.isFailedOrCancelled()) {
-            entry.acquireReader();
+        if (entry != null && entry.url.equals(url) && entry.tryAcquireReader()) {
             if (entry.isCompleted()) {
                 statHits.incrementAndGet();
             } else {
                 statStreaming.incrementAndGet();
             }
         } else {
+            if (entry != null && !entry.url.equals(url)) {
+                entry.cancel();
+                removeAndFree(idx, entry);
+            }
             statMisses.incrementAndGet();
             entry = startDownload(idx, true);
-            if (entry != null) {
-                entry.acquireReader();
+            if (entry != null && !entry.tryAcquireReader()) {
+                entry = null;
             }
         }
 
@@ -439,12 +511,16 @@ public final class HlsPrefetchEngine {
     /** Called periodically while ExoPlayer is blocked waiting on the current segment. */
     public void maybeHedge(SegmentEntry entry) {
         if (entry == null || closed.get() || isCircuitOpen()) return;
-        if (!entry.shouldLaunchHedge(System.currentTimeMillis(), hedgeAfterMs, hedgeStallMs, hedgeMinBps)) {
+        if (!entry.shouldLaunchHedge(monotonicNowMs(), hedgeAfterMs, hedgeStallMs, hedgeMinBps)) {
             return;
         }
-        statHedges.incrementAndGet();
-        log("hedge start idx=" + entry.index + " writtenKB=" + (entry.getWritten() / 1024));
-        SHARED_POOL.execute(() -> runHedgeDownload(entry));
+        try {
+            SHARED_POOL.execute(() -> runHedgeDownload(entry));
+            statHedges.incrementAndGet();
+            log("hedge start idx=" + entry.index + " writtenKB=" + (entry.getWritten() / 1024));
+        } catch (RejectedExecutionException ignored) {
+            entry.resetHedgeStarted();
+        }
     }
 
     public void releaseReader(SegmentEntry entry) {
@@ -461,12 +537,8 @@ public final class HlsPrefetchEngine {
         log("close hits=" + statHits.get() + " stream=" + statStreaming.get()
                 + " miss=" + statMisses.get() + " hedges=" + statHedges.get()
                 + "(win=" + statHedgeWins.get() + ")");
-        for (Map.Entry<Integer, SegmentEntry> e : cacheByIndex.entrySet()) {
-            SegmentEntry entry = e.getValue();
-            entry.cancel();
-            cachedBytes.addAndGet(-entry.releaseAllMemory());
-        }
-        cacheByIndex.clear();
+        clearCacheEntries();
+        bypassedIndices.clear();
         segments = Collections.emptyList();
         urlToIndex = Collections.emptyMap();
     }
@@ -478,13 +550,28 @@ public final class HlsPrefetchEngine {
     public int getHedgeWinCount() { return statHedgeWins.get(); }
     public long getCachedBytes() { return Math.max(0L, cachedBytes.get()); }
 
+    private void clearCacheEntries() {
+        for (Map.Entry<Integer, SegmentEntry> e : cacheByIndex.entrySet()) {
+            SegmentEntry entry = e.getValue();
+            entry.cancel();
+            entry.releaseAllMemory();
+        }
+        cacheByIndex.clear();
+        cachedBytes.set(0L);
+    }
+
     private void scheduleWindow(int anchorIdx) {
+        scheduleWindow(anchorIdx, windowAhead);
+    }
+
+    private void scheduleWindow(int anchorIdx, int aheadCount) {
         if (closed.get() || isCircuitOpen()) return;
         List<String> list = this.segments;
         if (list.isEmpty()) return;
-        int end = Math.min(list.size() - 1, anchorIdx + windowAhead);
+        int end = Math.min(list.size() - 1, anchorIdx + Math.max(0, aheadCount));
         for (int i = anchorIdx; i <= end; i++) {
             if (closed.get()) return;
+            if (bypassedIndices.contains(i)) continue;
             SegmentEntry existing = cacheByIndex.get(i);
             if (existing != null && !existing.isFailedOrCancelled()) {
                 continue;
@@ -502,48 +589,95 @@ public final class HlsPrefetchEngine {
         }
     }
 
+    private boolean tryAcquireWorkerPermit() {
+        while (true) {
+            int cur = inFlightWorkers.get();
+            if (cur >= maxWorkers) return false;
+            if (inFlightWorkers.compareAndSet(cur, cur + 1)) return true;
+        }
+    }
+
     private SegmentEntry startDownload(int index, boolean highPriority) {
         List<String> list = this.segments;
-        if (closed.get() || index < 0 || index >= list.size()) return null;
+        if (closed.get() || bypassedIndices.contains(index) || index < 0 || index >= list.size()) return null;
         String segUrl = list.get(index);
-        SegmentEntry created = new SegmentEntry(index, segUrl, System.currentTimeMillis());
-        SegmentEntry existing = cacheByIndex.get(index);
-        if (existing != null && !existing.isFailedOrCancelled()) {
-            return existing;
+
+        if (!highPriority && !tryAcquireWorkerPermit()) {
+            return null;
         }
-        if (existing != null) {
-            removeAndFree(index, existing);
-        }
-        cacheByIndex.put(index, created);
-        if (!highPriority) {
-            inFlightWorkers.incrementAndGet();
-        }
-        SHARED_POOL.execute(() -> {
-            try {
-                runPrimaryDownload(created);
-            } finally {
-                if (!highPriority) {
-                    inFlightWorkers.decrementAndGet();
+
+        SegmentEntry created = new SegmentEntry(index, segUrl, monotonicNowMs());
+        while (true) {
+            if (closed.get()) {
+                if (!highPriority) inFlightWorkers.decrementAndGet();
+                return null;
+            }
+            SegmentEntry existing = cacheByIndex.get(index);
+            if (existing != null) {
+                if (!existing.isFailedOrCancelled() && existing.url.equals(segUrl)) {
+                    if (!highPriority) inFlightWorkers.decrementAndGet();
+                    return existing;
                 }
-                if (!closed.get()) {
-                    int cur = currentIndex.get();
-                    if (cur >= 0) {
-                        scheduleWindow(cur);
+                removeAndFree(index, existing);
+                continue;
+            }
+            if (cacheByIndex.putIfAbsent(index, created) == null) {
+                break;
+            }
+        }
+
+        try {
+            SHARED_POOL.execute(() -> {
+                try {
+                    runPrimaryDownload(created);
+                } finally {
+                    if (!highPriority) {
+                        inFlightWorkers.decrementAndGet();
+                    }
+                    if (!closed.get()) {
+                        int cur = currentIndex.get();
+                        if (cur >= 0) {
+                            scheduleWindow(cur);
+                        }
                     }
                 }
+            });
+        } catch (RejectedExecutionException rex) {
+            if (!highPriority) {
+                inFlightWorkers.decrementAndGet();
             }
-        });
+            created.fail(new IOException("Prefetch pool saturated", rex));
+            removeAndFree(index, created);
+            return null;
+        }
         return created;
+    }
+
+    private void recordConsecutiveFailure(String url) {
+        int fails = consecutiveFailures.incrementAndGet();
+        if (fails == CONSECUTIVE_FAILURE_BREAKER) {
+            log("circuit open after " + fails + " consecutive failures url=" + url);
+            NetworkStallListener l = this.networkStallListener;
+            if (l != null) {
+                try { l.onNetworkStall(url); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private void runPrimaryDownload(SegmentEntry entry) {
         if (closed.get() || entry.isFailedOrCancelled()) return;
         Request req = buildRequest(entry.url);
         Call call = client.newCall(req);
-        entry.primaryCall = call;
+        if (!entry.attachPrimaryCall(call)) {
+            return;
+        }
         try (Response resp = call.execute()) {
             if (!resp.isSuccessful()) {
-                entry.fail(new IOException("HTTP " + resp.code() + " for " + entry.url));
+                int code = resp.code();
+                entry.fail(new IOException("HTTP " + code + " for " + entry.url));
+                if (!closed.get() && (code >= 500 || code == 429)) {
+                    recordConsecutiveFailure(entry.url);
+                }
                 return;
             }
             ResponseBody body = resp.body();
@@ -552,6 +686,11 @@ public final class HlsPrefetchEngine {
                 return;
             }
             long cl = body.contentLength();
+            if (cl > MAX_SEGMENT_BYTES) {
+                bypassedIndices.add(entry.index);
+                entry.fail(new IOException("Segment exceeds RAM prefetch cap (" + cl + " bytes)"));
+                return;
+            }
             if (cl > 0) {
                 entry.setContentLength(cl);
             }
@@ -565,7 +704,11 @@ public final class HlsPrefetchEngine {
                     if (byteListener != null) {
                         byteListener.onNetworkBytes(n);
                     }
-                    entry.append(buf, 0, n);
+                    int appended = entry.append(buf, 0, n);
+                    if (appended < 0 || entry.isOversized()) {
+                        bypassedIndices.add(entry.index);
+                        return;
+                    }
                     int delta = entry.claimMemoryDelta();
                     if (delta > 0) {
                         cachedBytes.addAndGet(delta);
@@ -573,22 +716,28 @@ public final class HlsPrefetchEngine {
                 }
             }
             if (!closed.get() && !entry.isFailedOrCancelled() && !entry.isCompleted()) {
+                if (cl > 0 && entry.getWritten() < cl) {
+                    entry.fail(new IOException("Truncated segment " + entry.getWritten() + "/" + cl + " for " + entry.url));
+                    recordConsecutiveFailure(entry.url);
+                    return;
+                }
                 consecutiveFailures.set(0);
                 entry.markComplete();
             }
         } catch (IOException e) {
             if (!entry.isCompleted()) {
+                boolean alreadyFailedOrCancelled = entry.isFailedOrCancelled();
                 entry.fail(e);
-                if (!closed.get()) {
-                    int fails = consecutiveFailures.incrementAndGet();
-                    if (fails == CONSECUTIVE_FAILURE_BREAKER) {
-                        log("circuit open after " + fails + " consecutive failures url=" + entry.url);
-                        NetworkStallListener l = this.networkStallListener;
-                        if (l != null) {
-                            try { l.onNetworkStall(entry.url); } catch (Throwable ignored) {}
-                        }
-                    }
+                if (!closed.get() && !alreadyFailedOrCancelled) {
+                    recordConsecutiveFailure(entry.url);
                 }
+            }
+        } catch (Throwable t) {
+            if (!entry.isCompleted()) {
+                entry.fail(new IOException("Prefetch error: " + t.getMessage(), t));
+            }
+            if (t instanceof Error) {
+                throw (Error) t;
             }
         } finally {
             entry.primaryCall = null;
@@ -602,11 +751,14 @@ public final class HlsPrefetchEngine {
         if (closed.get() || entry.isCompleted() || entry.isFailedOrCancelled()) return;
         Request req = buildRequest(entry.url);
         Call call = client.newCall(req);
-        entry.hedgeCall = call;
+        if (!entry.attachHedgeCall(call)) {
+            return;
+        }
         try (Response resp = call.execute()) {
             if (!resp.isSuccessful() || resp.body() == null) return;
             ResponseBody body = resp.body();
             long cl = body.contentLength();
+            if (cl > MAX_SEGMENT_BYTES) return;
             int initCap = (cl > 0 && cl <= MAX_SEGMENT_BYTES) ? (int) cl : (256 * 1024);
             byte[] temp = new byte[initCap];
             int total = 0;
@@ -627,8 +779,12 @@ public final class HlsPrefetchEngine {
                     total += n;
                 }
             }
+            if (cl > 0 && total < cl) {
+                return;
+            }
             if (!closed.get() && !entry.isCompleted() && !entry.isFailedOrCancelled() && total > 0) {
                 if (entry.replaceFromHedge(temp, total)) {
+                    consecutiveFailures.set(0);
                     int delta = entry.claimMemoryDelta();
                     cachedBytes.addAndGet(delta);
                     statHedgeWins.incrementAndGet();

@@ -90,8 +90,12 @@ public final class AppUpdate {
     private static final String R2_MANIFEST = R2_BASE + R2_PROJECT + "/latest.json";
     /** 同一次进程生命周期内的自动检查最小间隔（30 分钟）；每次冷启动都会立即检查一次。 */
     private static final long AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000L;
+    /** 静默检查失败后的冷却时间（5 分钟），避免断网/弱网下每次回首页重复风暴。 */
+    private static final long AUTO_CHECK_FAILURE_COOLDOWN_MS = 5 * 60 * 1000L;
     private static volatile boolean sStartupAutoChecked = false;
     private static volatile long sLastProcessCheckMs = 0L;
+    private static volatile long sLastAutoCheckFailureMs = 0L;
+    private static final AtomicBoolean sAutoCheckInFlight = new AtomicBoolean(false);
     private static final int TIMEOUT_MS = 15000;
     /** 进度回调节流。 */
     private static final long PROGRESS_INTERVAL_MS = 250L;
@@ -99,6 +103,12 @@ public final class AppUpdate {
     private static final long MIN_APK_BYTES = 1024 * 1024L;
 
     private static final ExecutorService POOL = Executors.newCachedThreadPool();
+    /** 单线程下载执行器：串行化下载任务，防止取消后立即重试时两个线程并发读写同一 .part 文件。 */
+    private static final ExecutorService DOWNLOAD_POOL = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "app-update-download");
+        t.setDaemon(true);
+        return t;
+    });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private AppUpdate() {
@@ -157,9 +167,27 @@ public final class AppUpdate {
     /** 下载任务句柄。 */
     public static final class Task {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private volatile okhttp3.Call activeCall;
+
+        void setActiveCall(okhttp3.Call call) {
+            this.activeCall = call;
+            if (cancelled.get() && call != null) {
+                call.cancel();
+            }
+        }
+
+        void clearActiveCall(okhttp3.Call call) {
+            if (this.activeCall == call) {
+                this.activeCall = null;
+            }
+        }
 
         public void cancel() {
             cancelled.set(true);
+            okhttp3.Call call = this.activeCall;
+            if (call != null) {
+                call.cancel();
+            }
         }
 
         public boolean isCancelled() {
@@ -169,11 +197,15 @@ public final class AppUpdate {
 
     // ---------------- 节流 ----------------
 
-    /** 启动时的静默检查是否该跑：每次冷启动立即检查一次，同进程内 30 分钟节流。 */
+    /** 启动时的静默检查是否该跑：每次冷启动立即检查一次，同进程内 30 分钟节流，失败后 5 分钟冷却且防并发重入。 */
     public static boolean shouldAutoCheck() {
         if (!Hawk.get(HawkConfig.UPDATE_AUTO_CHECK, true)) return false;
-        if (!sStartupAutoChecked) return true;
+        if (sAutoCheckInFlight.get()) return false;
         long now = System.currentTimeMillis();
+        if (!sStartupAutoChecked) {
+            return sLastAutoCheckFailureMs == 0L
+                    || now - sLastAutoCheckFailureMs >= AUTO_CHECK_FAILURE_COOLDOWN_MS;
+        }
         return now - sLastProcessCheckMs >= AUTO_CHECK_INTERVAL_MS;
     }
 
@@ -181,6 +213,7 @@ public final class AppUpdate {
         long now = System.currentTimeMillis();
         sStartupAutoChecked = true;
         sLastProcessCheckMs = now;
+        sLastAutoCheckFailureMs = 0L;
         Hawk.put(HawkConfig.UPDATE_LAST_CHECK, now);
     }
 
@@ -214,7 +247,13 @@ public final class AppUpdate {
      */
     public static void check(final Context context, final boolean force, final Callback callback) {
         final Context appContext = context.getApplicationContext();
+        if (!force && !sAutoCheckInFlight.compareAndSet(false, true)) {
+            Log.i(TAG, "auto check already in flight, skipping duplicate");
+            return;
+        }
         POOL.execute(() -> {
+            boolean succeeded = false;
+            try {
             String local = localVersion(appContext);
             String mirror = ""; // Shared health-aware catalogue, no custom/visible setting.
             List<String> failures = new ArrayList<>();
@@ -230,6 +269,7 @@ public final class AppUpdate {
                 Log.i(TAG, "check ok channel=" + r2.channelLabel + " force=" + force
                         + " local=" + local + " remote=" + r2.remoteVersion
                         + " hasUpdate=" + r2.hasUpdate + " sha256=" + shortSha(r2.sha256));
+                succeeded = true;
                 post(() -> callback.onResult(r2, null));
                 return;
             } catch (Exception error) {
@@ -249,6 +289,7 @@ public final class AppUpdate {
                         Log.i(TAG, "check ok channel=" + officialResult.channelLabel + " force=" + force
                                 + " local=" + local + " remote=" + officialResult.remoteVersion
                                 + " hasUpdate=true sha256=" + (officialResult.sha256 != null));
+                        succeeded = true;
                         post(() -> callback.onResult(officialResult, null));
                         return;
                     }
@@ -283,6 +324,7 @@ public final class AppUpdate {
                                 + (plain ? "(系统DNS)" : "(应用网络)") + " force=" + force
                                 + " local=" + local + " remote=" + info.remoteVersion
                                 + " hasUpdate=" + info.hasUpdate);
+                        succeeded = true;
                         post(() -> callback.onResult(info, null));
                         return;
                     } catch (Exception error) {
@@ -306,6 +348,7 @@ public final class AppUpdate {
                             Log.i(TAG, "check ok channel=" + retry.channelLabel + "(retry) force=" + force
                                     + " local=" + local + " remote=" + retry.remoteVersion
                                     + " hasUpdate=true sha256=" + (retry.sha256 != null));
+                            succeeded = true;
                             post(() -> callback.onResult(retry, null));
                             return;
                         }
@@ -321,6 +364,7 @@ public final class AppUpdate {
                     remember(officialFinal);
                     Log.i(TAG, "check ok channel=" + officialFinal.channelLabel + " local=" + local
                             + " remote=" + officialFinal.remoteVersion + " hasUpdate=false");
+                    succeeded = true;
                     post(() -> callback.onResult(officialFinal, null));
                     return;
                 }
@@ -330,6 +374,14 @@ public final class AppUpdate {
                     ? "没有可用的更新通道"
                     : "更新检查失败（" + failures.size() + " 次尝试都不可达）：" + failures.get(0);
             post(() -> callback.onResult(null, message));
+            } finally {
+                if (!force) {
+                    if (!succeeded) {
+                        sLastAutoCheckFailureMs = System.currentTimeMillis();
+                    }
+                    sAutoCheckInFlight.set(false);
+                }
+            }
         });
     }
 
@@ -442,7 +494,7 @@ public final class AppUpdate {
     private static Info query(UpdateVersion.Channel channel, String local, boolean plain) throws Exception {
         if (channel.web) {
             // Web 通道：不查 JSON API，靠 releases/latest 的 302 解析 tag。
-            return queryWeb(channel, local);
+            return queryWeb(channel, local, plain);
         }
         OkHttpClient client = client(plain);
         Request request = new Request.Builder()
@@ -503,8 +555,10 @@ public final class AppUpdate {
      * 拿到 tag 后按本仓库资产命名规范反推 APK 文件名；下载端有「内容过小/包名校验」兜底，
      * 推测的文件名不对只会 404 换通道，不会装错包。</p>
      */
-    private static Info queryWeb(UpdateVersion.Channel channel, String local) throws Exception {
-        OkHttpClient client = PlainHttp.systemDnsNoRedirectWithDohFallback();
+    private static Info queryWeb(UpdateVersion.Channel channel, String local, boolean plain) throws Exception {
+        OkHttpClient client = plain
+                ? PlainHttp.systemDnsNoRedirectWithDohFallback()
+                : AppStackClient.NO_REDIRECT;
         Request request = new Request.Builder()
                 .url(channel.apiUrl)
                 .header("User-Agent", "TVBox-Car/" + local)
@@ -553,7 +607,7 @@ public final class AppUpdate {
             post(() -> callback.onError("没有可下载的安装包"));
             return task;
         }
-        POOL.execute(() -> {
+        DOWNLOAD_POOL.execute(() -> {
             File target = apkFile(appContext, info);
             File partial = new File(target.getAbsolutePath() + ".part");
             String raw = info.apkUrlRaw != null ? info.apkUrlRaw : info.apkUrl;
@@ -581,7 +635,7 @@ public final class AppUpdate {
                     delete(partial);
                 } else {
                     try {
-                        if (finalizePartialApk(appContext, partial, target, info, callback)) {
+                        if (finalizePartialApk(appContext, partial, target, info, callback, true)) {
                             return;
                         }
                     } catch (Exception error) {
@@ -614,7 +668,8 @@ public final class AppUpdate {
                             transfer(task, url, partial, info, target, callback,
                                     i < candidates.length - 1 || pass < DOWNLOAD_PASSES - 1);
                         }
-                        if (finalizePartialApk(appContext, partial, target, info, callback)) {
+                        boolean hasMoreRetries = i < candidates.length - 1 || pass < DOWNLOAD_PASSES - 1;
+                        if (finalizePartialApk(appContext, partial, target, info, callback, hasMoreRetries)) {
                             return;
                         }
                     } catch (Exception error) {
@@ -641,8 +696,12 @@ public final class AppUpdate {
      * 返回 true 表示本次下载流程已终结（成功或不可恢复的校验失败）；抛出 IOException 表示可继续尝试候选源。
      */
     private static boolean finalizePartialApk(Context appContext, File partial, File target,
-                                              Info info, DownloadCallback callback) throws IOException {
+                                              Info info, DownloadCallback callback,
+                                              boolean hasMoreRetries) throws IOException {
         long partialBytes = partial.exists() ? partial.length() : 0L;
+        if (info.apkSize > 0 && partialBytes < info.apkSize) {
+            throw new IOException("下载未完成（" + partialBytes + "/" + info.apkSize + " 字节）");
+        }
         if (partialBytes < MIN_APK_BYTES) {
             delete(partial);
             throw new IOException("内容过小（" + partialBytes + " 字节），可能是错误页");
@@ -658,6 +717,9 @@ public final class AppUpdate {
                 delete(partial);
                 Log.w(TAG, "sha256 mismatch expected=" + info.sha256
                         + " actual=" + actual);
+                if (hasMoreRetries) {
+                    throw new IOException("安装包校验失败（SHA-256 不一致），将重新下载");
+                }
                 post(() -> callback.onError("安装包校验失败（SHA-256 不一致），已删除，请重试"));
                 return true;
             }
@@ -890,7 +952,7 @@ public final class AppUpdate {
                 String mirror = ""; // No user-facing mirror preference; shared built-ins only.
                 String[] candidates = isOfficialUrl(raw)
                         ? new String[]{info.apkUrl != null ? info.apkUrl : raw}
-                        : UpdateVersion.downloadCandidates(raw, preferred, mirror);
+                        : com.github.tvbox.osc.util.GitHubCdn.shared().candidates(raw).toArray(new String[0]);
                 String[] ordered = orderByProbe(candidates);
                 // orderByProbe 已经把「可用且够快」的排在最前，直接用第一个；
                 // 这里不再二次探测——重复探测只会把弹窗再多卡一个探测周期。
@@ -914,9 +976,9 @@ public final class AppUpdate {
     // 最后一个候选是兜底：允许它慢速跑完，不再放弃。
     private static final long SLOW_MIN_BYTES = 1024 * 1024L;
 
-    /** 下载专用客户端：系统 DNS + 放宽读超时（断流常见的弱网下 20 秒太短），并允许断点续传。 */
+    /** 下载专用客户端：系统 DNS + 放宽读超时（75 秒），并允许断点续传。 */
     private static OkHttpClient downloadClient() {
-        return DownloadClient.HOLDER;
+        return DownloadClient.STREAMING;
     }
 
     private static final class DownloadClient {
@@ -946,25 +1008,42 @@ public final class AppUpdate {
         long resumeFrom = partial.exists() ? partial.length() : 0L;
         Request.Builder builder = new Request.Builder()
                 .url(url)
-                .header("User-Agent", "TVBox-Car/" + info.localVersion);
+                .header("User-Agent", "TVBox-Car/" + info.localVersion)
+                .tag(com.github.tvbox.osc.util.GitHubCdnInterceptor.StreamingRequest.class,
+                        com.github.tvbox.osc.util.GitHubCdnInterceptor.StreamingRequest.INSTANCE);
         if (resumeFrom > 0) builder.header("Range", "bytes=" + resumeFrom + "-");
         Request request = builder.build();
         long lastPost = 0L;
         long startedAt = System.currentTimeMillis();
-        try (Response response = client.newCall(request).execute()) {
+        okhttp3.Call call = client.newCall(request);
+        task.setActiveCall(call);
+        try (Response response = call.execute()) {
             ResponseBody body = response.body();
+            if (response.code() == 416) {
+                delete(partial);
+                throw new IOException("HTTP 416 (range reset)");
+            }
             if (!response.isSuccessful() || body == null) {
                 throw new IOException("HTTP " + response.code());
             }
-            // 206 = 服务端按 Range 补了后半段，追加写；否则是整份，从头覆盖。
+            // 206 = 服务端按 Range 补了后半段，必须校验 Content-Range 起点与 resumeFrom 一致。
             boolean append = response.code() == 206 && resumeFrom > 0;
+            if (append) {
+                String contentRange = response.header("Content-Range");
+                String expectedPrefix = "bytes " + resumeFrom + "-";
+                if (contentRange == null || !contentRange.trim().toLowerCase(Locale.ROOT).startsWith(expectedPrefix)) {
+                    delete(partial);
+                    throw new IOException("Range 起点不匹配（" + contentRange + "），已重置续传");
+                }
+            }
             long resumeDone = append ? resumeFrom : 0L;
-            long total = body.contentLength() > 0 ? body.contentLength() + resumeDone : info.apkSize;
+            long contentLength = body.contentLength();
+            long total = contentLength > 0 ? contentLength + resumeDone : info.apkSize;
             long slowTarget = Math.max(SLOW_MIN_BYTES, (long) (total * SLOW_MIN_FRACTION));
+            long done = resumeDone;
             try (InputStream in = body.byteStream();
                  FileOutputStream out = new FileOutputStream(partial, append)) {
                 byte[] buffer = new byte[64 * 1024];
-                long done = resumeDone;
                 int read;
                 while ((read = in.read(buffer)) > 0) {
                     if (task.isCancelled()) throw new IOException("已取消");
@@ -986,7 +1065,14 @@ public final class AppUpdate {
                         post(() -> callback.onProgress(posted, postedTotal));
                     }
                 }
+                out.flush();
             }
+            if ((info.apkSize > 0 && done < info.apkSize)
+                    || (contentLength > 0 && done < resumeDone + contentLength)) {
+                throw new IOException("truncated (" + done + "/" + total + ")");
+            }
+        } finally {
+            task.clearActiveCall(call);
         }
     }
 
@@ -1128,6 +1214,10 @@ public final class AppUpdate {
 
     private static final class AppStackClient {
         static final OkHttpClient HOLDER = PlainHttp.withDnsTimeout(OkHttp.client(TIMEOUT_MS));
+        static final OkHttpClient NO_REDIRECT = HOLDER.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build();
     }
 
 

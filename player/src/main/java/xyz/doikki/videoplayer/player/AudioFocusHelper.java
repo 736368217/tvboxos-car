@@ -101,13 +101,17 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
         }
     }
 
-    void requestFocus() {
+    public void requestFocus() {
+        requestFocusGranted();
+    }
+
+    public boolean requestFocusGranted() {
         VideoView videoView = mWeakVideoView.get();
         if (mFocusRequested && mCurrentFocus == AudioManager.AUDIOFOCUS_GAIN) {
             if (videoView != null) videoView.restoreVolume();
-            return;
+            return true;
         }
-        if (mAudioManager == null) return;
+        if (mAudioManager == null) return false;
         ++mGeneration;
         mFocusRequested = true;
         int status;
@@ -124,10 +128,12 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
             if (videoView != null) videoView.restoreVolume();
             Log.i(TAG, "focus granted synchronously (api=" + Build.VERSION.SDK_INT
                     + " attrs=MEDIA/MOVIE) -> volume restored " + streamVolumeTag());
+            return true;
         } else {
             mCurrentFocus = 0;
             mStartRequested = true;
             Log.i(TAG, "focus request deferred status=" + status + " " + streamVolumeTag());
+            return false;
         }
     }
 

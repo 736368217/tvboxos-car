@@ -1,5 +1,8 @@
 package com.github.tvbox.osc.util;
 
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -10,11 +13,13 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.Log;
+import android.util.LruCache;
 import android.widget.ImageView;
 
 import androidx.annotation.Nullable;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestManager;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
@@ -29,6 +34,7 @@ import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.Target;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
+import com.github.tvbox.osc.bean.SourceBean;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
@@ -44,7 +50,7 @@ import java.util.Random;
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
 public class ImgUtil {
-    private static final Map<String, Drawable> drawableCache = new HashMap<>();
+    private static final LruCache<String, Drawable> drawableCache = new LruCache<>(96);
     public static int defaultWidth = 244;
     public static int defaultHeight = 320;
 
@@ -58,16 +64,63 @@ public class ImgUtil {
         }
     }
 
+    private static Activity findActivity(Context context) {
+        while (context instanceof ContextWrapper) {
+            if (context instanceof Activity) {
+                return (Activity) context;
+            }
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        return null;
+    }
+
+    private static boolean isActivityDestroyed(Context context) {
+        Activity activity = findActivity(context);
+        return activity != null && (activity.isDestroyed() || activity.isFinishing());
+    }
+
+    private static RequestManager glideFor(ImageView view) {
+        if (view == null) return Glide.with(App.getInstance());
+        Context ctx = view.getContext();
+        Activity activity = findActivity(ctx);
+        if (activity != null) {
+            if (activity.isDestroyed() || activity.isFinishing()) {
+                return null;
+            }
+            try {
+                return Glide.with(view);
+            } catch (Throwable ignored) {
+            }
+        }
+        return Glide.with(App.getInstance());
+    }
+
+    private static void safeClear(ImageView view) {
+        if (view == null) return;
+        try {
+            RequestManager rm = glideFor(view);
+            if (rm != null) {
+                rm.clear(view);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static boolean isBase64Image(String picUrl) {
         return picUrl != null && picUrl.startsWith("data:image");
     }
 
     public static Style initStyle() {
-        String bStyle = ApiConfig.get().getHomeSourceBean().getStyle();
-        if (!bStyle.isEmpty()) {
+        SourceBean homeBean = ApiConfig.get().getHomeSourceBean();
+        String bStyle = homeBean != null ? homeBean.getStyle() : null;
+        if (!TextUtils.isEmpty(bStyle)) {
             try {
                 JSONObject jsonObject = new JSONObject(bStyle);
-                return new Style((float) jsonObject.getDouble("ratio"), jsonObject.getString("type"));
+                float ratio = (float) jsonObject.getDouble("ratio");
+                if (Float.isNaN(ratio) || ratio <= 0.1f || ratio >= 10f) {
+                    return null;
+                }
+                return new Style(ratio, jsonObject.optString("type", ""));
             } catch (JSONException ignored) {
             }
         }
@@ -96,9 +149,15 @@ public class ImgUtil {
     }
 
     public static Bitmap decodeBase64ToBitmap(String base64Str) {
-        String base64Data = base64Str.substring(base64Str.indexOf(",") + 1);
-        byte[] decodedBytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
-        return BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);
+        if (TextUtils.isEmpty(base64Str)) return null;
+        try {
+            int comma = base64Str.indexOf(",");
+            String base64Data = comma >= 0 ? base64Str.substring(comma + 1) : base64Str;
+            byte[] decodedBytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
+            return BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static void load(String url, ImageView view, int roundingRadius) {
@@ -110,24 +169,27 @@ public class ImgUtil {
     }
 
     public static void load(String url, ImageView view, int roundingRadius, int newWidth, int newHeight, String label, ImageView.ScaleType scaleType) {
+        if (view == null || isActivityDestroyed(view.getContext())) return;
         view.setScaleType(scaleType);
         if (roundingRadius <= 0) roundingRadius = 1;
         Drawable fallback = createTextDrawable(TextUtils.isEmpty(label) ? "TVBox" : label, newWidth, newHeight, roundingRadius);
         Drawable placeholder = createImagePlaceholderDrawable(newWidth, newHeight, roundingRadius);
         if (isInvalidImageUrl(url)) {
+            safeClear(view);
             view.setImageDrawable(fallback);
             return;
         }
+        RequestManager rm = glideFor(view);
+        if (rm == null) return;
         RequestOptions options = new RequestOptions()
                 .format(DecodeFormat.PREFER_ARGB_8888)
                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
                 .dontAnimate()
-                .transform(new FitCenter(), new RoundedCorners(roundingRadius));
+                .transform(scaleType == ImageView.ScaleType.CENTER_CROP ? new CenterCrop() : new FitCenter(), new RoundedCorners(roundingRadius));
         if (newWidth > 0 && newHeight > 0) {
             options = options.override(newWidth, newHeight);
         }
-        Glide.with(App.getInstance())
-                .asBitmap()
+        rm.asBitmap()
                 .load(getUrl(url))
                 .placeholder(placeholder)
                 .error(fallback)
@@ -137,14 +199,18 @@ public class ImgUtil {
     }
 
     public static void load(String url, ImageView view, int roundingRadius, int newWidth, int newHeight, String label) {
+        if (view == null || isActivityDestroyed(view.getContext())) return;
         view.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (roundingRadius <= 0) roundingRadius = 1;
         Drawable fallback = createTextDrawable(TextUtils.isEmpty(label) ? "TVBox" : label, newWidth, newHeight, roundingRadius);
         Drawable placeholder = createImagePlaceholderDrawable(newWidth, newHeight, roundingRadius);
         if (isInvalidImageUrl(url)) {
+            safeClear(view);
             view.setImageDrawable(fallback);
             return;
         }
+        RequestManager rm = glideFor(view);
+        if (rm == null) return;
         RequestOptions options = new RequestOptions()
                 .format(DecodeFormat.PREFER_ARGB_8888)
                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
@@ -153,8 +219,7 @@ public class ImgUtil {
         if (newWidth > 0 && newHeight > 0) {
             options = options.override(newWidth, newHeight);
         }
-        Glide.with(App.getInstance())
-                .asBitmap()
+        rm.asBitmap()
                 .load(getUrl(url))
                 .placeholder(placeholder)
                 .error(fallback)
@@ -168,10 +233,12 @@ public class ImgUtil {
     }
 
     public static void loadVideoScreenshot(String uri, ImageView imageView, long frameTimeMicros) {
+        if (imageView == null || isActivityDestroyed(imageView.getContext())) return;
+        RequestManager rm = glideFor(imageView);
+        if (rm == null) return;
         RequestOptions requestOptions = RequestOptions.frameOf(frameTimeMicros * 1000)
                 .transform(new CenterCrop(), new RoundedCorners(10));
-        Glide.with(App.getInstance())
-                .load(uri)
+        rm.load(uri)
                 .skipMemoryCache(true)
                 .apply(requestOptions)
                 .into(imageView);
@@ -194,7 +261,10 @@ public class ImgUtil {
         // 只画首字，key 也按首字收敛：几十个标题最多几十张位图，列表滚动时不再反复建 bitmap/画字。
         text = text.substring(0, 1);
         String key = text + "_" + width + "x" + height + "_" + (int) cornerRadius;
-        if (drawableCache.containsKey(key)) return drawableCache.get(key);
+        synchronized (drawableCache) {
+            Drawable cached = drawableCache.get(key);
+            if (cached != null) return cached;
+        }
         int randomColor = getRandomColor();
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
@@ -211,8 +281,9 @@ public class ImgUtil {
         float y = (height - fontMetrics.bottom - fontMetrics.top) / 2f;
         canvas.drawText(text, x, y, paint);
         Drawable drawable = new BitmapDrawable(App.getInstance().getResources(), bitmap);
-        if (drawableCache.size() > 96) drawableCache.clear();
-        drawableCache.put(key, drawable);
+        synchronized (drawableCache) {
+            drawableCache.put(key, drawable);
+        }
         return drawable;
     }
 
@@ -221,7 +292,10 @@ public class ImgUtil {
         if (height <= 0) height = 240;
         if (cornerRadius <= 0) cornerRadius = 1;
         String key = "placeholder_" + width + "x" + height + "_" + (int) cornerRadius;
-        if (drawableCache.containsKey(key)) return drawableCache.get(key);
+        synchronized (drawableCache) {
+            Drawable cached = drawableCache.get(key);
+            if (cached != null) return cached;
+        }
 
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
@@ -249,12 +323,16 @@ public class ImgUtil {
         canvas.drawText("TVBox", width / 2f, height * 0.72f, label);
 
         Drawable drawable = new BitmapDrawable(App.getInstance().getResources(), bitmap);
-        drawableCache.put(key, drawable);
+        synchronized (drawableCache) {
+            drawableCache.put(key, drawable);
+        }
         return drawable;
     }
 
     public static void clearCache() {
-        drawableCache.clear();
+        synchronized (drawableCache) {
+            drawableCache.evictAll();
+        }
     }
 
     public static void clearMemoryCache() {

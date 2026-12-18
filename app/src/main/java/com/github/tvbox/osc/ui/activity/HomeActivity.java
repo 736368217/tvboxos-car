@@ -97,6 +97,13 @@ public class HomeActivity extends BaseActivity {
     private SourceBean previousHomeSource;
     private boolean homeSortLoading = false;
     private boolean refreshHomeRec = false;
+    private String renderedCacheSourceKey = null;
+    private final java.util.concurrent.atomic.AtomicBoolean clearingCache = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.ExecutorService HOME_IO_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "home-io");
+        t.setDaemon(true);
+        return t;
+    });
     private final Handler mHandler = new Handler();
     private final SimpleDateFormat clockFormat = new SimpleDateFormat("yyyy/MM/dd  E  HH:mm", Locale.CHINA);
     private final Date clockDate = new Date();
@@ -287,15 +294,20 @@ public class HomeActivity extends BaseActivity {
             @Override
             public boolean onLongClick(View v) {
                 if (dataInitOk && jarInitOk) {
+                    if (!clearingCache.compareAndSet(false, true)) {
+                        return true;
+                    }
                     SourceBean homeSource = ApiConfig.get().getHomeSourceBean();
                     String jar = homeSource != null && homeSource.getJar() != null ? homeSource.getJar() : "";
-                    String jarUrl = !jar.isEmpty() ? jar : ApiConfig.get().getSpider();
-                    String jarSource = jarUrl.split(";md5;")[0];
+                    String spider = ApiConfig.get().getSpider();
+                    String jarUrl = !jar.isEmpty() ? jar : (spider != null ? spider : "");
+                    String[] parts = jarUrl.split(";md5;");
+                    String jarSource = parts.length > 0 ? parts[0] : "";
                     File cspCacheDir = new File(FileUtils.getFilePath() + "/csp/" + MD5.string2MD5(jarSource) + ".jar");
                     File jarCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarSource) + ".jar");
                     File jarFullCacheDir = new File(FileUtils.getCachePath() + "/jar/" + MD5.string2MD5(jarUrl) + ".jar");
                     Toast.makeText(mContext, "正在清除站源缓存并刷新…", Toast.LENGTH_SHORT).show();
-                    new Thread(() -> {
+                    HOME_IO_EXECUTOR.execute(() -> {
                         try {
                             FileUtils.deleteFile(cspCacheDir);
                             FileUtils.deleteFile(jarCacheDir);
@@ -305,8 +317,10 @@ public class HomeActivity extends BaseActivity {
                             refreshHome();
                         } catch (Exception e) {
                             e.printStackTrace();
+                        } finally {
+                            clearingCache.set(false);
                         }
-                    }, "home-clear-cache").start();
+                    });
                 } else {
                     jumpActivity(SettingActivity.class);
                 }
@@ -379,20 +393,29 @@ public class HomeActivity extends BaseActivity {
                     return;
                 }
                 SourceBean home = ApiConfig.get().getHomeSourceBean();
+                String homeKey = home != null && home.getKey() != null ? home.getKey() : "";
                 showSuccess();
-                clearHomePages();
                 List<MovieSort.SortData> newSortData;
                 if (absXml != null && absXml.classes != null && absXml.classes.sortList != null) {
-                    newSortData = DefaultConfig.adjustSort(ApiConfig.get().getHomeSourceBean().getKey(), absXml.classes.sortList, true);
+                    newSortData = DefaultConfig.adjustSort(homeKey, absXml.classes.sortList, true);
                 } else {
-                    newSortData = DefaultConfig.adjustSort(ApiConfig.get().getHomeSourceBean().getKey(), new ArrayList<>(), true);
+                    newSortData = DefaultConfig.adjustSort(homeKey, new ArrayList<>(), true);
                 }
                 if (home != null && absXml != null && absXml.classes != null
                         && absXml.classes.sortList != null && !absXml.classes.sortList.isEmpty()) {
                     saveHomeSortCache(home.getKey(), absXml);
                 }
-                updateSortData(newSortData);
-                initViewPager(absXml);
+                boolean matchesRenderedCache = homeKey.equals(renderedCacheSourceKey)
+                        && sortAdapter != null
+                        && !fragments.isEmpty()
+                        && isSameSortList(sortAdapter.getData(), newSortData);
+                if (!matchesRenderedCache) {
+                    clearHomePages();
+                    updateSortData(newSortData);
+                    initViewPager(absXml);
+                } else {
+                    renderedCacheSourceKey = null;
+                }
                 updateHomeRec(absXml);
                 updateSitePillText(home != null ? home.getName() : null, false);
                 homeSortLoading = false;
@@ -582,20 +605,29 @@ public class HomeActivity extends BaseActivity {
         }
         loadingSourceKey = home.getKey();
         if (!keepCurrentContent) {
-            AbsSortXml cached = readHomeSortCache(loadingSourceKey);
-            if (cached != null && cached.classes != null && cached.classes.sortList != null
-                    && !cached.classes.sortList.isEmpty()) {
-                showSuccess();
-                clearHomePages();
-                List<MovieSort.SortData> cachedSort = DefaultConfig.adjustSort(loadingSourceKey, cached.classes.sortList, true);
-                updateSortData(cachedSort);
-                initViewPager(cached);
-                updateHomeRec(cached);
-                updateSitePillText(home.getName(), true);
-                homeSortLoading = true;
-            } else {
-                showLoading();
-            }
+            final String targetKey = loadingSourceKey;
+            final String targetHomeName = home.getName();
+            showLoading();
+            HOME_IO_EXECUTOR.execute(() -> {
+                final AbsSortXml cached = readHomeSortCache(targetKey);
+                if (cached == null || cached.classes == null || cached.classes.sortList == null
+                        || cached.classes.sortList.isEmpty()) {
+                    return;
+                }
+                mHandler.post(() -> {
+                    if (isActivityUnavailable()) return;
+                    if (!Objects.equals(targetKey, loadingSourceKey)) return;
+                    showSuccess();
+                    clearHomePages();
+                    List<MovieSort.SortData> cachedSort = DefaultConfig.adjustSort(targetKey, cached.classes.sortList, true);
+                    updateSortData(cachedSort);
+                    initViewPager(cached);
+                    updateHomeRec(cached);
+                    updateSitePillText(targetHomeName, true);
+                    renderedCacheSourceKey = targetKey;
+                    homeSortLoading = true;
+                });
+            });
         }
         sourceViewModel.getSort(loadingSourceKey);
     }
@@ -605,15 +637,28 @@ public class HomeActivity extends BaseActivity {
         return new java.io.File(getFilesDir(), "home_sort_cache_" + com.github.tvbox.osc.util.MD5.string2MD5(key) + ".json");
     }
 
+    private boolean isSameSortList(List<MovieSort.SortData> a, List<MovieSort.SortData> b) {
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            MovieSort.SortData sa = a.get(i);
+            MovieSort.SortData sb = b.get(i);
+            if (sa == null || sb == null) return false;
+            if (!Objects.equals(sa.id, sb.id) || !Objects.equals(sa.name, sb.name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void saveHomeSortCache(final String sourceKey, final AbsSortXml absXml) {
         if (sourceKey == null || absXml == null) return;
-        new Thread(() -> {
+        HOME_IO_EXECUTOR.execute(() -> {
             try {
                 String json = new com.google.gson.Gson().toJson(absXml);
                 com.github.tvbox.osc.util.FileUtils.writeSimple(json.getBytes("UTF-8"), homeSortCacheFile(sourceKey));
             } catch (Throwable ignored) {
             }
-        }, "home-sort-cache").start();
+        });
     }
 
     private AbsSortXml readHomeSortCache(String sourceKey) {
@@ -657,6 +702,7 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void clearHomePages() {
+        renderedCacheSourceKey = null;
         mHandler.removeCallbacks(mDataRunnable);
         currentSelected = 0;
         sortFocused = 0;
@@ -767,11 +813,21 @@ public class HomeActivity extends BaseActivity {
     private void doExit() {
         // 如果两次返回间隔小于 2000 毫秒，则退出应用
         if (System.currentTimeMillis() - mExitTime < 2000) {
-            PlaybackSession.clear(this);
+            try {
+                PlaybackSession.clearSync(this);
+            } catch (Throwable ignored) {
+            }
             AppManager.getInstance().finishAllActivity();
             unregisterEventBus();
-            ControlManager.get().stopServer();
-            finish();
+            try {
+                ControlManager.get().stopServer();
+            } catch (Throwable ignored) {
+            }
+            try {
+                com.github.tvbox.osc.diag.DiagLog.flushSync(300L);
+            } catch (Throwable ignored) {
+            }
+            finishAffinity();
             android.os.Process.killProcess(android.os.Process.myPid());
             System.exit(0);
         } else {

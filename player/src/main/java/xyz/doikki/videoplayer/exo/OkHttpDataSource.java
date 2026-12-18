@@ -337,6 +337,13 @@ public final class OkHttpDataSource extends BaseDataSource implements HttpDataSo
             }
         }
         if (interrupted) {
+            if (responseHolder[0] != null) {
+                ResponseBody body = responseHolder[0].body();
+                if (body != null) {
+                    body.close();
+                }
+            }
+            Thread.currentThread().interrupt();
             throw new InterruptedIOException();
         }
         if (errorHolder[0] != null) {

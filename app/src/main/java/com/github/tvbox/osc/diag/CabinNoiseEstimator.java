@@ -7,13 +7,14 @@ import java.util.Arrays;
  *
  * <p>Filters 16 kHz mono microphone PCM through a 50–250 Hz bandpass (where tire, road, wind,
  * and HVAC noise dominate) and samples the band energy <b>only</b> during playback quiet gaps
- * ({@code playbackRmsDb < -42 dBFS}), then takes the 15th percentile (minimum-statistics floor)
+ * ({@code playbackRmsDb < -42 dBFS}), then takes the 20th percentile (minimum-statistics floor)
  * over the recent sliding window. This prevents speaker self-playback from creating a positive
  * feedback loop.</p>
  */
 public final class CabinNoiseEstimator {
 
     public static final float QUIET_GAP_PLAYBACK_DB = -42.0f;
+    private static final int QUIET_HOLDOFF_FRAMES = 15; // ~300 ms consecutive quiet-playback holdoff
     private static final int WINDOW_SLOTS = 80; // ~1.6s of quiet-gap frames (20 ms each): agile on highway on-ramps
     private static final int MIN_VALID_SAMPLES = 8;
 
@@ -26,12 +27,13 @@ public final class CabinNoiseEstimator {
     private final float[] quietSamples = new float[WINDOW_SLOTS];
     private final float[] scratchSort = new float[WINDOW_SLOTS];
     private int writeIndex;
-    private int sampleCount;
+    private volatile int sampleCount;
+    private int quietHoldoffCount;
 
     private volatile float lastMicRmsDb = -96f;
     private volatile float lastBandRmsDb = -96f;
     private volatile float noiseFloorDb = Float.NaN;
-    private int consecutiveZeroFrames;
+    private volatile int consecutiveZeroFrames;
 
     public CabinNoiseEstimator(int sampleRate) {
         this.sampleRate = Math.max(8000, sampleRate);
@@ -62,6 +64,7 @@ public final class CabinNoiseEstimator {
         hpZ1 = hpZ2 = lpZ1 = lpZ2 = 0d;
         writeIndex = 0;
         sampleCount = 0;
+        quietHoldoffCount = 0;
         consecutiveZeroFrames = 0;
         lastMicRmsDb = -96f;
         lastBandRmsDb = -96f;
@@ -107,17 +110,25 @@ public final class CabinNoiseEstimator {
         lastMicRmsDb = fullDb;
         lastBandRmsDb = bandDb;
 
-        // Only update cabin noise floor during playback quiet gaps (zero speaker feedback).
-        if (!allZero && playbackRmsDb < QUIET_GAP_PLAYBACK_DB) {
-            quietSamples[writeIndex] = bandDb;
-            writeIndex = (writeIndex + 1) % WINDOW_SLOTS;
-            if (sampleCount < WINDOW_SLOTS) sampleCount++;
-            if (sampleCount >= MIN_VALID_SAMPLES) {
-                System.arraycopy(quietSamples, 0, scratchSort, 0, sampleCount);
-                Arrays.sort(scratchSort, 0, sampleCount);
-                int p20 = Math.max(0, (int) Math.floor(sampleCount * 0.20));
-                noiseFloorDb = scratchSort[p20];
+        // Only update cabin noise floor during sustained playback quiet gaps (zero speaker feedback).
+        if (playbackRmsDb < QUIET_GAP_PLAYBACK_DB) {
+            if (!allZero) {
+                if (quietHoldoffCount < QUIET_HOLDOFF_FRAMES) {
+                    quietHoldoffCount++;
+                } else {
+                    quietSamples[writeIndex] = bandDb;
+                    writeIndex = (writeIndex + 1) % WINDOW_SLOTS;
+                    if (sampleCount < WINDOW_SLOTS) sampleCount++;
+                    if (sampleCount >= MIN_VALID_SAMPLES) {
+                        System.arraycopy(quietSamples, 0, scratchSort, 0, sampleCount);
+                        Arrays.sort(scratchSort, 0, sampleCount);
+                        int p20 = Math.max(0, (int) Math.floor(sampleCount * 0.20));
+                        noiseFloorDb = scratchSort[p20];
+                    }
+                }
             }
+        } else {
+            quietHoldoffCount = 0;
         }
         return allZero;
     }

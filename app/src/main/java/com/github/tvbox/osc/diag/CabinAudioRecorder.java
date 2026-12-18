@@ -44,6 +44,7 @@ import java.util.Set;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import xyz.doikki.videoplayer.exo.AudioGainProcessor;
@@ -99,6 +100,11 @@ public final class CabinAudioRecorder {
     private static final CabinAudioRecorder INSTANCE = new CabinAudioRecorder();
 
     private final CabinNoiseEstimator noiseEstimator = new CabinNoiseEstimator(SAMPLE_RATE);
+    private final ExecutorService finalizer = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "cabin-audio-finalize");
+        t.setDaemon(true);
+        return t;
+    });
     private final ExecutorService uploader = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "cabin-audio-upload");
         t.setDaemon(true);
@@ -131,11 +137,14 @@ public final class CabinAudioRecorder {
     private final AtomicInteger yieldEvents = new AtomicInteger(0);
     private final AtomicInteger uploadedToday = new AtomicInteger(0);
     private volatile String uploadedDay = "";
+    private volatile long latestPublishedAtMs;
 
     private Thread captureThread;
+    private volatile AudioRecord activeRecord;
+    private volatile AtomicBoolean activeRecordStopped;
     private final Set<File> activeSliceFiles = Collections.synchronizedSet(new HashSet<>());
     private volatile boolean stopRequested;
-    private int captureGeneration;
+    private volatile int captureGeneration;
     private AudioManager.AudioRecordingCallback recordingCallback;
     private boolean callbackRegistered;
 
@@ -152,6 +161,7 @@ public final class CabinAudioRecorder {
             if (lastWorkingConfig == null) {
                 lastWorkingConfig = loadSavedConfig(appContext);
             }
+            finalizer.execute(this::cleanStaleTempFiles);
         }
     }
 
@@ -262,8 +272,13 @@ public final class CabinAudioRecorder {
             if (metas == null || metas.length == 0) return;
             Arrays.sort(metas, Comparator.comparingLong(File::lastModified));
             int sent = 0;
+            String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            if (!today.equals(uploadedDay)) {
+                uploadedDay = today;
+                uploadedToday.set(0);
+            }
             for (File metaFile : metas) {
-                if (sent >= 6) break;
+                if (sent >= 6 || uploadedToday.get() >= MAX_DAILY_CLIPS) break;
                 ClipMeta meta = loadSidecarMeta(metaFile);
                 if (meta == null) {
                     String name = metaFile.getName();
@@ -313,7 +328,22 @@ public final class CabinAudioRecorder {
         captureThread.start();
     }
 
+    private void cleanStaleTempFiles() {
+        if (appContext == null) return;
+        File[] temps = audioDir().listFiles((dir, name) -> name.endsWith(".m4a.tmp"));
+        if (temps == null) return;
+        for (File f : temps) {
+            if (!f.isFile()) continue;
+            String baseName = f.getName().substring(0, f.getName().length() - 4);
+            File target = new File(f.getParentFile(), baseName);
+            if (isActiveSlice(f) || isActiveSlice(target)) continue;
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
     private void prepareLegacyClipsForRetry() {
+        cleanStaleTempFiles();
         File[] files = audioDir().listFiles((dir, name) -> name.endsWith(".m4a"));
         if (files == null) return;
         for (File file : files) {
@@ -335,10 +365,24 @@ public final class CabinAudioRecorder {
         }
     }
 
+    private void stopActiveRecordQuietly() {
+        AudioRecord rec = activeRecord;
+        AtomicBoolean stopped = activeRecordStopped;
+        if (rec != null && stopped != null && stopped.compareAndSet(false, true)) {
+            try {
+                if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void stopCaptureLocked() {
         captureGeneration++;
         stopRequested = true;
         AudioGainProcessor.clearCabinNoiseFloor();
+        stopActiveRecordQuietly();
         if (captureThread != null) {
             setState(State.STOPPING);
             captureThread.interrupt();
@@ -685,6 +729,7 @@ public final class CabinAudioRecorder {
 
     private void captureLoop(int generation) {
         noiseEstimator.reset();
+        cleanStaleTempFiles();
         logInputDevicesOnce(appContext, false);
         int openFailStreak = 0;
         while (!stopRequested && generation == captureGeneration && isEnabled() && playbackActive) {
@@ -722,7 +767,11 @@ public final class CabinAudioRecorder {
             short[] rawBuf = new short[rawFrameSamples];
             short[] monoBuf = new short[resampler.maxOutputSamples(rawFrameSamples)];
 
-            activeSessionId = record.getAudioSessionId();
+            final int mySessionId = record.getAudioSessionId();
+            final AtomicBoolean recordStopped = new AtomicBoolean(false);
+            activeSessionId = mySessionId;
+            activeRecord = record;
+            activeRecordStopped = recordStopped;
             AacSliceWriter slice = null;
             try {
                 record.startRecording();
@@ -820,10 +869,20 @@ public final class CabinAudioRecorder {
                         clearActiveSlice(slice.outputFile);
                     }
                 }
-                activeSessionId = -1;
-                try {
-                    record.stop();
-                } catch (Throwable ignored) {
+                if (activeSessionId == mySessionId) {
+                    activeSessionId = -1;
+                }
+                if (activeRecord == record) {
+                    activeRecord = null;
+                    activeRecordStopped = null;
+                }
+                if (recordStopped.compareAndSet(false, true)) {
+                    try {
+                        if (record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                            record.stop();
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
                 try {
                     record.release();
@@ -877,7 +936,7 @@ public final class CabinAudioRecorder {
         return file != null && activeSliceFiles.contains(file);
     }
 
-    /** 切出已完成的分片后，将 MediaCodec/Muxer 收尾、fsync 落盘与 sidecar 写入全部下沉到 uploader 线程。 */
+    /** 切出已完成的分片后，在专用 finalizer 线程立即收尾释放 MediaCodec/Muxer 并写 sidecar，再投递到 uploader 线程上传。 */
     private void finishAndQueueUploadAsync(final AacSliceWriter slice, final long durationMs) {
         if (slice == null) return;
         final long finishedAtMs = System.currentTimeMillis();
@@ -887,15 +946,16 @@ public final class CabinAudioRecorder {
         final String micSource = activeSourceName;
         final int silenced = silencedEvents.get();
         final int yields = yieldEvents.get();
-        uploader.execute(() -> finishAndUploadSlice(
+        finalizer.execute(() -> finalizeSliceAndQueueUpload(
                 slice, durationMs, finishedAtMs, audioMode, appGainPct, noiseFloor, micSource, silenced, yields));
     }
 
-    private void finishAndUploadSlice(AacSliceWriter slice, long durationMs, long finishedAtMs,
-                                      String audioMode, int appGainPct, float noiseFloor,
-                                      String micSource, int silenced, int yields) {
+    private void finalizeSliceAndQueueUpload(AacSliceWriter slice, long durationMs, long finishedAtMs,
+                                             String audioMode, int appGainPct, float noiseFloor,
+                                             String micSource, int silenced, int yields) {
         if (slice == null) return;
         File file = null;
+        ClipMeta queuedMeta = null;
         try {
             file = slice.finish();
             if (file == null || !file.isFile()) {
@@ -934,14 +994,17 @@ public final class CabinAudioRecorder {
                     "");
 
             boolean sidecarSaved = saveSidecarMeta(meta);
-            clearActiveSlice(file);
             if (!sidecarSaved) {
                 lastUploadSummary = "待传信息保存失败";
                 DiagLog.event("cabin_audio_sidecar_failed");
             }
-            uploadClip(meta);
+            queuedMeta = meta;
         } finally {
             clearActiveSlice(file != null ? file : slice.outputFile);
+        }
+        if (queuedMeta != null) {
+            final ClipMeta metaToUpload = queuedMeta;
+            uploader.execute(() -> uploadClip(metaToUpload));
         }
     }
 
@@ -980,8 +1043,28 @@ public final class CabinAudioRecorder {
             record.put("silencedEvents", meta.silencedCount);
             record.put("yieldEvents", meta.yieldCount);
             byte[] recordBytes = record.toString().getBytes(UTF8);
-            boolean latestOk = DiagLog.putDiagObject("logs/tvboxos-car-2880/audio_latest.json",
-                    recordBytes, "application/json; charset=utf-8");
+            boolean latestOk = true;
+            boolean shouldUpdateLatest = meta.timestampMs >= latestPublishedAtMs;
+            if (shouldUpdateLatest) {
+                String existingLatest = DiagLog.getDiagObjectText("logs/tvboxos-car-2880/audio_latest.json");
+                if (existingLatest != null && !existingLatest.isEmpty()) {
+                    try {
+                        long existingTs = new JSONObject(existingLatest).optLong("publishedAt", 0L);
+                        if (existingTs > meta.timestampMs) {
+                            shouldUpdateLatest = false;
+                            if (existingTs > latestPublishedAtMs) latestPublishedAtMs = existingTs;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (shouldUpdateLatest) {
+                latestOk = DiagLog.putDiagObject("logs/tvboxos-car-2880/audio_latest.json",
+                        recordBytes, "application/json; charset=utf-8");
+                if (latestOk && meta.timestampMs > latestPublishedAtMs) {
+                    latestPublishedAtMs = meta.timestampMs;
+                }
+            }
             boolean dateOk = mergeAudioDateIndex("logs/tvboxos-car-2880/audio_dates/" + meta.date + ".json", record);
             if (!latestOk || !dateOk) {
                 lastUploadSummary = "索引待重试";
@@ -1084,7 +1167,8 @@ public final class CabinAudioRecorder {
             }
             String audioUrl = record.optString("audioUrl", "");
             for (int i = items.length() - 1; i >= 0; i--) {
-                if (audioUrl.equals(items.optJSONObject(i).optString("audioUrl", ""))) items.remove(i);
+                JSONObject item = items.optJSONObject(i);
+                if (item != null && audioUrl.equals(item.optString("audioUrl", ""))) items.remove(i);
             }
             items.put(record);
             JSONObject index = new JSONObject();
@@ -1108,7 +1192,7 @@ public final class CabinAudioRecorder {
         for (File f : files) total += f.length();
         for (File f : files) {
             if (total <= MAX_LOCAL_CACHE_BYTES) break;
-            if (!f.getName().endsWith(".m4a")) continue;
+            if (!f.getName().endsWith(".m4a") || isActiveSlice(f)) continue;
             long len = f.length();
             File sidecar = sidecarFor(f);
             long sideLen = sidecar.isFile() ? sidecar.length() : 0L;
@@ -1137,6 +1221,10 @@ public final class CabinAudioRecorder {
             return;
         }
         appContext = ctx;
+        if (isActivelyRecording()) {
+            if (callback != null) callback.onResult("当前正在录制，请暂停播放后再自测");
+            return;
+        }
         if (!hasRecordPermission(ctx)) {
             lastDiagError = "缺麦克风权限";
             if (callback != null) callback.onResult("自测失败：未授予 RECORD_AUDIO 权限");
@@ -1215,7 +1303,9 @@ public final class CabinAudioRecorder {
                 if (writer != null) writer.abort();
                 if (testFile != null && testFile.isFile()) //noinspection ResultOfMethodCallIgnored
                     testFile.delete();
-                try { rec.stop(); } catch (Throwable ignored) {}
+                try {
+                    if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) rec.stop();
+                } catch (Throwable ignored) {}
                 try { rec.release(); } catch (Throwable ignored) {}
             }
         });
@@ -1263,7 +1353,10 @@ public final class CabinAudioRecorder {
 
     /** Lightweight hardware AAC-LC -> MP4 (.m4a) writer using platform MediaCodec + MediaMuxer. */
     private static final class AacSliceWriter {
+        private static final int MAX_WRITE_DEQUEUE_RETRIES = 15;
+        private static final int MAX_FINISH_DEQUEUE_RETRIES = 5;
         private final File outputFile;
+        private final File tempFile;
         private final int sampleRate;
         final String codecName;
         private final MediaCodec codec;
@@ -1271,6 +1364,9 @@ public final class CabinAudioRecorder {
         private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         private int trackIndex = -1;
         private boolean muxerStarted;
+        private boolean muxerReleased;
+        private boolean codecReleased;
+        private boolean wroteSamples;
         private long totalSamples;
 
         private static MediaCodec tryCreateConfigured(String name, MediaFormat format) {
@@ -1330,24 +1426,45 @@ public final class CabinAudioRecorder {
 
         AacSliceWriter(File outputFile, int sampleRate, int bitRate) throws Exception {
             this.outputFile = outputFile;
+            this.tempFile = new File(outputFile.getParentFile(), outputFile.getName() + ".tmp");
             this.sampleRate = sampleRate;
             MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1);
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
-            codec = createPreferredAacEncoder(format);
-            codecName = codec.getName();
-            muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            MediaCodec createdCodec = createPreferredAacEncoder(format);
+            MediaMuxer createdMuxer;
+            try {
+                createdMuxer = new MediaMuxer(tempFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            } catch (Throwable error) {
+                try { createdCodec.stop(); } catch (Throwable ignored) {}
+                try { createdCodec.release(); } catch (Throwable ignored) {}
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+                if (error instanceof Exception) throw (Exception) error;
+                throw new RuntimeException(error);
+            }
+            this.codec = createdCodec;
+            this.codecName = createdCodec.getName();
+            this.muxer = createdMuxer;
         }
 
         void writePcm(short[] pcm, int length) {
             int offset = 0;
+            int retries = 0;
             while (offset < length) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IllegalStateException("encoder input stalled");
+                }
                 int inIdx = codec.dequeueInputBuffer(10_000L);
                 if (inIdx < 0) {
                     drainEncoder(false);
+                    if (++retries >= MAX_WRITE_DEQUEUE_RETRIES) {
+                        throw new IllegalStateException("encoder input stalled");
+                    }
                     continue;
                 }
+                retries = 0;
                 ByteBuffer inBuf = codec.getInputBuffer(inIdx);
                 if (inBuf == null) break;
                 inBuf.clear();
@@ -1367,22 +1484,46 @@ public final class CabinAudioRecorder {
         }
 
         File finish() {
+            boolean eosQueued = false;
             try {
-                int inIdx = codec.dequeueInputBuffer(10_000L);
-                if (inIdx >= 0) {
-                    long ptsUs = (totalSamples * 1_000_000L) / sampleRate;
-                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                for (int attempt = 0; attempt < MAX_FINISH_DEQUEUE_RETRIES; attempt++) {
+                    int inIdx = codec.dequeueInputBuffer(10_000L);
+                    if (inIdx >= 0) {
+                        long ptsUs = (totalSamples * 1_000_000L) / sampleRate;
+                        codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        eosQueued = true;
+                        break;
+                    }
+                    drainEncoder(false);
                 }
-                drainEncoder(true);
+                if (eosQueued) {
+                    drainEncoder(true);
+                }
             } catch (Throwable ignored) {
             } finally {
                 releaseQuietly();
             }
-            return outputFile.isFile() && outputFile.length() > 0 ? outputFile : null;
+            if (wroteSamples && tempFile.isFile() && tempFile.length() > 0) {
+                if (tempFile.renameTo(outputFile)) {
+                    return outputFile;
+                }
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
+            if (outputFile.isFile() && outputFile.length() == 0) {
+                //noinspection ResultOfMethodCallIgnored
+                outputFile.delete();
+            }
+            return null;
         }
 
         void abort() {
             releaseQuietly();
+            //noinspection ResultOfMethodCallIgnored
+            tempFile.delete();
             //noinspection ResultOfMethodCallIgnored
             outputFile.delete();
         }
@@ -1394,7 +1535,7 @@ public final class CabinAudioRecorder {
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     if (!eos) break;
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    if (!muxerStarted) {
+                    if (!muxerStarted && !muxerReleased) {
                         trackIndex = muxer.addTrack(codec.getOutputFormat());
                         muxer.start();
                         muxerStarted = true;
@@ -1402,10 +1543,11 @@ public final class CabinAudioRecorder {
                 } else if (outIdx >= 0) {
                     ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
                     if (outBuf != null && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                            && info.size > 0 && muxerStarted) {
+                            && info.size > 0 && muxerStarted && !muxerReleased) {
                         outBuf.position(info.offset);
                         outBuf.limit(info.offset + info.size);
                         muxer.writeSampleData(trackIndex, outBuf, info);
+                        wroteSamples = true;
                     }
                     codec.releaseOutputBuffer(outIdx, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
@@ -1414,13 +1556,21 @@ public final class CabinAudioRecorder {
         }
 
         private void releaseQuietly() {
-            try { codec.stop(); } catch (Throwable ignored) {}
-            try { codec.release(); } catch (Throwable ignored) {}
-            if (muxerStarted) {
-                muxerStarted = false;
-                try { muxer.stop(); } catch (Throwable ignored) {}
+            if (!codecReleased) {
+                codecReleased = true;
+                try { codec.stop(); } catch (Throwable ignored) {}
+                try { codec.release(); } catch (Throwable ignored) {}
             }
-            try { muxer.release(); } catch (Throwable ignored) {}
+            if (!muxerReleased) {
+                muxerReleased = true;
+                if (muxerStarted) {
+                    muxerStarted = false;
+                    if (wroteSamples) {
+                        try { muxer.stop(); } catch (Throwable ignored) {}
+                    }
+                }
+                try { muxer.release(); } catch (Throwable ignored) {}
+            }
         }
     }
 }

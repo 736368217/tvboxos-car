@@ -6,7 +6,8 @@ package com.github.tvbox.osc.diag;
  *
  * <p>Uses exact integer boxcar decimation whenever {@code inputSampleRate % outputSampleRate == 0}
  * (including 48 kHz -&gt; 16 kHz and 32 kHz -&gt; 16 kHz) with carry state across blocks, and
- * continuous linear interpolation for fractional ratios such as 44.1 kHz -&gt; 16 kHz.</p>
+ * 2nd-order Butterworth anti-aliasing LPF + continuous linear interpolation for fractional ratios
+ * such as 44.1 kHz -&gt; 16 kHz.</p>
  */
 public final class PcmResampler {
 
@@ -19,11 +20,17 @@ public final class PcmResampler {
     private long decimAccum;
     private int decimCount;
 
+    // Anti-aliasing 2nd-order Butterworth LPF for fractional decimation (e.g. 44.1 kHz -> 16 kHz)
+    private final boolean useAntiAliasLpf;
+    private final double lpfB0, lpfB1, lpfB2, lpfA1, lpfA2;
+    private double lpfZ1, lpfZ2;
+
     // Carry state for general fractional linear interpolation (e.g. 44.1 kHz -> 16 kHz)
     private final double step;
     private double phase;
     private float prevMono;
     private boolean hasPrev;
+    private float[] monoIn = new float[0];
 
     public PcmResampler(int inputSampleRate, int inputChannels, int outputSampleRate) {
         if (inputSampleRate <= 0 || outputSampleRate <= 0 || inputChannels <= 0) {
@@ -37,11 +44,31 @@ public final class PcmResampler {
                 ? (inputSampleRate / outputSampleRate)
                 : 0;
         this.step = (double) inputSampleRate / (double) outputSampleRate;
+        if (this.exactDivisor == 0 && inputSampleRate > outputSampleRate) {
+            this.useAntiAliasLpf = true;
+            double fc = Math.min(0.42 * outputSampleRate, 0.45 * inputSampleRate);
+            double k = Math.tan(Math.PI * fc / inputSampleRate);
+            double norm = 1.0 / (1.0 + 1.4142135623730951 * k + k * k);
+            this.lpfB0 = k * k * norm;
+            this.lpfB1 = 2.0 * this.lpfB0;
+            this.lpfB2 = this.lpfB0;
+            this.lpfA1 = 2.0 * (k * k - 1.0) * norm;
+            this.lpfA2 = (1.0 - 1.4142135623730951 * k + k * k) * norm;
+        } else {
+            this.useAntiAliasLpf = false;
+            this.lpfB0 = 1.0;
+            this.lpfB1 = 0.0;
+            this.lpfB2 = 0.0;
+            this.lpfA1 = 0.0;
+            this.lpfA2 = 0.0;
+        }
     }
 
     public void reset() {
         decimAccum = 0L;
         decimCount = 0;
+        lpfZ1 = 0.0;
+        lpfZ2 = 0.0;
         phase = 0.0;
         prevMono = 0f;
         hasPrev = false;
@@ -98,8 +125,10 @@ public final class PcmResampler {
             return outIdx;
         }
 
-        // General fractional ratio path (e.g. 44100 -> 16000): downmix to mono then linearly interpolate.
-        float[] monoIn = new float[inFrames];
+        // General fractional ratio path (e.g. 44100 -> 16000): downmix to mono, anti-alias LPF, then interpolate.
+        if (monoIn.length < inFrames) {
+            monoIn = new float[inFrames];
+        }
         int idx = 0;
         float invCh = 1.0f / inputChannels;
         for (int f = 0; f < inFrames; f++) {
@@ -107,11 +136,18 @@ public final class PcmResampler {
             for (int c = 0; c < inputChannels; c++) {
                 sum += interleavedIn[idx++];
             }
-            monoIn[f] = sum * invCh;
+            float mono = sum * invCh;
+            if (useAntiAliasLpf) {
+                double y = lpfB0 * mono + lpfZ1;
+                lpfZ1 = lpfB1 * mono - lpfA1 * y + lpfZ2;
+                lpfZ2 = lpfB2 * mono - lpfA2 * y;
+                mono = (float) y;
+            }
+            monoIn[f] = mono;
         }
 
-        int outIdx = 0;
-        while (phase < inFrames && outIdx < monoOut.length) {
+        int outCount = 0;
+        while (phase < inFrames - 1 && outCount < monoOut.length) {
             int i0 = (int) Math.floor(phase);
             double frac = phase - i0;
             float s0;
@@ -119,21 +155,23 @@ public final class PcmResampler {
             if (i0 < 0) {
                 s0 = hasPrev ? prevMono : monoIn[0];
                 s1 = monoIn[0];
-            } else if (i0 >= inFrames - 1) {
-                s0 = monoIn[inFrames - 1];
-                s1 = s0;
             } else {
                 s0 = monoIn[i0];
                 s1 = monoIn[i0 + 1];
             }
             float sample = (float) (s0 + (s1 - s0) * frac);
-            monoOut[outIdx++] = clampShort(Math.round(sample));
+            monoOut[outCount++] = clampShort(Math.round(sample));
             phase += step;
         }
-        phase -= inFrames;
+        if (phase >= inFrames - 1) {
+            phase -= inFrames;
+        } else {
+            // monoOut reached capacity mid-block; reset phase cleanly rather than underflowing < -1.
+            phase = 0.0;
+        }
         prevMono = monoIn[inFrames - 1];
         hasPrev = true;
-        return outIdx;
+        return outCount;
     }
 
     private static short clampShort(long value) {

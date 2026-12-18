@@ -60,7 +60,8 @@ public class OkGoHelper {
             + "{\"name\": \"阿里\", \"url\": \"https://dns.alidns.com/dns-query\"},"
             + "{\"name\": \"360\", \"url\": \"https://doh.360.cn/dns-query\"}"
             + "]";
-    static OkHttpClient ItvClient = null;
+    static volatile OkHttpClient ItvClient = null;
+    private static volatile Cache dohCache = null;
     private static OkProxySelector proxySelector = null;
     private static ProxyAuthenticator proxyAuthenticator = null;
 
@@ -81,12 +82,16 @@ public class OkGoHelper {
     }
 
     static void initExoOkHttpClient() {
-        OkHttpClient base = getDefaultClient();
-        OkHttpClient.Builder builder = base != null ? base.newBuilder() : new OkHttpClient.Builder();
+        okhttp3.Dispatcher mediaDispatcher = new okhttp3.Dispatcher();
+        mediaDispatcher.setMaxRequests(32);
+        mediaDispatcher.setMaxRequestsPerHost(10);
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
+                .connectionPool(new okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
+                .dispatcher(mediaDispatcher);
         HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor("OkExoPlayer");
 
         if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
-            loggingInterceptor.setPrintLevel(HttpLoggingInterceptor.Level.BODY);
+            loggingInterceptor.setPrintLevel(HttpLoggingInterceptor.Level.HEADERS);
             loggingInterceptor.setColorLevel(Level.INFO);
         } else {
             loggingInterceptor.setPrintLevel(HttpLoggingInterceptor.Level.NONE);
@@ -117,7 +122,7 @@ public class OkGoHelper {
                 new xyz.doikki.videoplayer.exo.SmartMediaDns(
                         new CustomDns(),
                         createDirectDohFallbackDns(),
-                        System::currentTimeMillis);
+                        null);
         builder.dns(smartMediaDns);
         builder.eventListenerFactory(smartMediaDns.createEventListenerFactory());
         ItvClient = builder.build();
@@ -161,6 +166,9 @@ public class OkGoHelper {
                 "http://119.29.29.29/d?dn="
         };
         return hostname -> {
+            if (isIpLiteral(hostname)) {
+                return Collections.singletonList(InetAddress.getByName(hostname));
+            }
             List<InetAddress> out = new ArrayList<>();
             for (String ep : endpoints) {
                 try {
@@ -179,7 +187,8 @@ public class OkGoHelper {
                                     JsonObject ans = answers.get(i).getAsJsonObject();
                                     int type = ans.has("type") ? ans.get("type").getAsInt() : 0;
                                     String data = ans.has("data") ? ans.get("data").getAsString().trim() : "";
-                                    if (type == 1 && !data.isEmpty() && !xyz.doikki.videoplayer.exo.SmartMediaDns.isFakeIpString(data)) {
+                                    if (type == 1 && isStrictIpv4(data)
+                                            && !xyz.doikki.videoplayer.exo.SmartMediaDns.isFakeIpString(data)) {
                                         out.add(InetAddress.getByName(data));
                                     }
                                 }
@@ -187,7 +196,7 @@ public class OkGoHelper {
                         } else if (!body.isEmpty()) {
                             for (String token : body.split(";")) {
                                 String ip = token.trim();
-                                if (!ip.isEmpty() && ip.indexOf('.') > 0
+                                if (isStrictIpv4(ip)
                                         && !xyz.doikki.videoplayer.exo.SmartMediaDns.isFakeIpString(ip)) {
                                     out.add(InetAddress.getByName(ip));
                                 }
@@ -210,12 +219,41 @@ public class OkGoHelper {
         }
     }
 
-    public static DnsOverHttps dnsOverHttps = null;
+    public static volatile DnsOverHttps dnsOverHttps = null;
 
     public static ArrayList<String> dnsHttpsList = new ArrayList<>();
 
     public static boolean is_doh = false;
-    public static Map<String, String> myHosts = null;
+    public static volatile Map<String, String> myHosts = null;
+
+    private static synchronized Cache getOrCreateDohCache() {
+        if (dohCache == null) {
+            dohCache = new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 100 * 1024 * 1024);
+        }
+        return dohCache;
+    }
+
+    static boolean isStrictIpv4(String str) {
+        if (str == null || str.isEmpty()) return false;
+        String[] parts = str.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            for (int i = 0; i < part.length(); i++) {
+                char c = part.charAt(i);
+                if (c < '0' || c > '9') return false;
+            }
+            int val = Integer.parseInt(part);
+            if (val < 0 || val > 255) return false;
+        }
+        return true;
+    }
+
+    static boolean isIpLiteral(String str) {
+        if (str == null || str.isEmpty()) return false;
+        if (str.indexOf('.') >= 0) return isStrictIpv4(str);
+        return str.indexOf(':') >= 0;
+    }
 
     public static String getDohUrl(int type) {
         String json=Hawk.get(HawkConfig.DOH_JSON,"");
@@ -304,7 +342,7 @@ public class OkGoHelper {
         } catch (Throwable th) {
             th.printStackTrace();
         }
-        builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 100 * 1024 * 1024));
+        builder.cache(getOrCreateDohCache());
         OkHttpClient dohClient = builder.build();
         dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(HttpUrl.get(dohUrl)).bootstrapDnsHosts((ips!=null && !dohUrl.equals("https://doh.pub/dns-query"))?DohIps(ips):null).build();
     }
@@ -373,26 +411,16 @@ public class OkGoHelper {
 
         //简单判断减少开销
         private boolean isValidIpAddress(String str) {
-            if (str.indexOf('.') > 0) return isValidIPv4(str);
-            return str.indexOf(':') > 0;
+            return isIpLiteral(str);
         }
 
         private boolean isValidIPv4(String str) {
-            String[] parts = str.split("\\.");
-            if (parts.length != 4) return false;
-            for (String part : parts) {
-                try {
-                    Integer.parseInt(part);
-                } catch (NumberFormatException e) {
-                    return false;
-                }
-            }
-            return true;
+            return isStrictIpv4(str);
         }
     }
 
-    static OkHttpClient defaultClient = null;
-    static OkHttpClient noRedirectClient = null;
+    static volatile OkHttpClient defaultClient = null;
+    static volatile OkHttpClient noRedirectClient = null;
 
     public static OkHttpClient getDefaultClient() {
         return defaultClient;

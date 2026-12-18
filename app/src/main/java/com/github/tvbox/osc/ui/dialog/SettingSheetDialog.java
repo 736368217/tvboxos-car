@@ -25,8 +25,8 @@ class SettingSheetDialog extends BaseDialog {
     private TextView close;
     protected final ScrollView scroll;
     protected final LinearLayout rows;
-    /** 车机/遥控常把一次按下派发成两次点击，这里做统一防抖，避免一次点击跳两档或连开两个弹窗。 */
-    private long lastClickMs;
+    /** 车机/遥控常把一次按下派发成两次点击，按视图做防抖，避免一次点击跳两档或连开两个弹窗。 */
+    private final java.util.WeakHashMap<View, Long> lastClickByView = new java.util.WeakHashMap<>();
     /** 本弹窗 show() 的时刻；同一次按下的第二次派发会落在刚打开的弹窗上，必须忽略。 */
     private long shownAtMs;
 
@@ -39,7 +39,7 @@ class SettingSheetDialog extends BaseDialog {
         scroll = findViewById(R.id.scroll);
         rows = findViewById(R.id.rows);
         close = findViewById(R.id.close);
-        close.setOnClickListener(v -> { if (acceptClick()) dismiss(); });
+        close.setOnClickListener(v -> { if (acceptClick(v)) dismiss(); });
     }
 
     protected void setTitleText(String text) {
@@ -104,14 +104,19 @@ class SettingSheetDialog extends BaseDialog {
         ((TextView) row.findViewById(R.id.name)).setText(name);
         TextView descView = row.findViewById(R.id.description);
         if (descView != null) {
-            descView.setVisibility(View.GONE);
+            if (!TextUtils.isEmpty(description)) {
+                descView.setText(description);
+                descView.setVisibility(View.VISIBLE);
+            } else {
+                descView.setVisibility(View.GONE);
+            }
         }
         TextView valueView = row.findViewById(R.id.value);
         updateRowValue(valueView, value);
         if (click != null) {
             row.setOnClickListener(v -> {
                 long dt = android.os.SystemClock.uptimeMillis() - shownAtMs;
-                boolean accepted = acceptClick();
+                boolean accepted = acceptClick(v);
                 // 车机现场的诊断入口：同一行若出现 dt 极小的两次点击，即证明「一次按下被派发两次」。
                 android.util.Log.i("CarSheet", "row " + name + " dt=" + dt
                         + " accepted=" + accepted + " class=" + getClass().getSimpleName());
@@ -185,7 +190,7 @@ class SettingSheetDialog extends BaseDialog {
         if (click != null) {
             row.setOnClickListener(v -> {
                 long dt = android.os.SystemClock.uptimeMillis() - shownAtMs;
-                boolean accepted = acceptClick();
+                boolean accepted = acceptClick(v);
                 android.util.Log.i("CarSheet", "option " + name + " dt=" + dt
                         + " accepted=" + accepted + " class=" + getClass().getSimpleName());
                 if (!accepted) return;
@@ -234,7 +239,8 @@ class SettingSheetDialog extends BaseDialog {
         if (close != null) close.setText(text);
     }
 
-    private static java.lang.ref.WeakReference<SettingSheetDialog> CURRENT;
+    private static final java.util.Map<Class<?>, java.lang.ref.WeakReference<SettingSheetDialog>> ACTIVE_SHEETS =
+            new java.util.HashMap<>();
 
     /**
      * 同一个设置类弹窗只允许存在一个同类实例，避免车机重复派发点击时叠出多层。
@@ -242,27 +248,41 @@ class SettingSheetDialog extends BaseDialog {
      */
     @Override
     public void show() {
-        SettingSheetDialog previous = CURRENT == null ? null : CURRENT.get();
-        if (previous != null && previous != this
-                && previous.getClass() == getClass() && previous.isShowing()) {
+        Class<?> cls = getClass();
+        java.lang.ref.WeakReference<SettingSheetDialog> ref = ACTIVE_SHEETS.get(cls);
+        SettingSheetDialog previous = ref == null ? null : ref.get();
+        if (previous != null && previous != this && previous.isShowing()) {
             previous.dismiss();
         }
         super.show();
         shownAtMs = android.os.SystemClock.uptimeMillis();
-        CURRENT = new java.lang.ref.WeakReference<>(this);
+        ACTIVE_SHEETS.put(cls, new java.lang.ref.WeakReference<>(this));
+    }
+
+    @Override
+    public void dismiss() {
+        Class<?> cls = getClass();
+        java.lang.ref.WeakReference<SettingSheetDialog> ref = ACTIVE_SHEETS.get(cls);
+        if (ref != null && ref.get() == this) {
+            ACTIVE_SHEETS.remove(cls);
+        }
+        super.dismiss();
     }
 
     /**
      * 丢弃两类重复点击：
      * 1) 弹窗刚打开就收到的点击 —— 这是触发本弹窗的那一次按下的第二次派发，落在首行会直接把开关改回原值，
      *    表现就是「点什么都没反应 / 开关永远是关闭」；
-     * 2) 同一弹窗内 400ms 内的第二次点击。
+     * 2) 同一视图 400ms 内的第二次点击。
      */
-    private boolean acceptClick() {
+    private boolean acceptClick(View v) {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - shownAtMs < 120L) return false;
-        if (now - lastClickMs < 400L) return false;
-        lastClickMs = now;
+        if (v != null) {
+            Long last = lastClickByView.get(v);
+            if (last != null && now - last < 400L) return false;
+            lastClickByView.put(v, now);
+        }
         return true;
     }
 }

@@ -283,7 +283,9 @@ public class SearchActivity extends BaseActivity {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 FastClickCheckUtil.check(view);
-                Movie.Video video = searchAdapter.getData().get(position);
+                List<Movie.Video> data = searchAdapter.getData();
+                if (position < 0 || position >= data.size()) return;
+                Movie.Video video = data.get(position);
                 if (video != null) {
                     openSearchVideo(video);
                 }
@@ -1261,6 +1263,7 @@ public class SearchActivity extends BaseActivity {
             } catch (Throwable th) {
                 th.printStackTrace();
                 if (markSearchFinished(sourceKey, searchToken)) {
+                    releaseSearchSlotAndStartNext(sourceKey, searchToken);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -1284,6 +1287,7 @@ public class SearchActivity extends BaseActivity {
         cancel();
         OkGo.getInstance().cancelTag(TAG_SEARCH_REC);
         OkGo.getInstance().cancelTag(TAG_SEARCH_HOT);
+        hotWordsRequested = false;
         if (mClearHistoryDialog != null && mClearHistoryDialog.isShowing()) {
             mClearHistoryDialog.dismiss();
             mClearHistoryDialog = null;

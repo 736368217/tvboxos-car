@@ -40,15 +40,15 @@ public final class VideoSourceFpsEstimator {
         cursor = 0;
     }
 
-    public void onDeclaredFrameRate(float fps) {
-        if (isUsable(fps)) {
-            declaredFps = fps;
-        }
+    public synchronized void onDeclaredFrameRate(float fps) {
+        declaredFps = isUsable(fps) ? fps : 0f;
     }
 
     public synchronized void onFramePresentationTimeUs(long presentationTimeUs, float formatFrameRate) {
         if (isUsable(formatFrameRate)) {
             declaredFps = formatFrameRate;
+        } else {
+            declaredFps = 0f;
         }
         if (presentationTimeUs == Long.MIN_VALUE) return;
         if (lastPtsUs != Long.MIN_VALUE) {
