@@ -47,7 +47,8 @@ public class RoundedPosterLayout extends FrameLayout {
                 int w = view.getWidth();
                 int h = view.getHeight();
                 if (w > 0 && h > 0) {
-                    outline.setRoundRect(0, 0, w, h, radiusPx);
+                    float r = Math.min(radiusPx, Math.min(w, h) * 0.5f);
+                    outline.setRoundRect(0, 0, w, h, r);
                 }
             }
         });

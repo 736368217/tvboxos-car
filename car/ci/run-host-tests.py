@@ -37,34 +37,62 @@ def main():
             jar.write_bytes(archive.read('classes.jar'))
         cp.append(jar)
     dependencies = [('com.google.guava', 'guava', ('31.1-android', '30.1-jre')),
-                    ('androidx.annotation', 'annotation', ('1.5.0', '1.3.0'))]
+                    ('androidx.annotation', 'annotation', ('1.5.0', '1.3.0')),
+                    ('com.squareup.okhttp3', 'okhttp', ('3.12.11',)),
+                    ('com.squareup.okio', 'okio', ('2.10.0', '2.8.0', '1.15.0')),
+                    ('org.jetbrains.kotlin', 'kotlin-stdlib', ('1.6.21', '1.5.31', '1.4.32'))]
     for group, name, versions in dependencies:
+        matched = None
         for version in versions:
             matches = list(cache.glob('{}/{}/{}/*/{}-{}.jar'.format(group, name, version, name, version)))
             if len(matches) == 1:
-                cp.append(matches[0])
+                matched = matches[0]
                 break
-        else:
+        if matched is None:
+            fallback = sorted((cache / group / name).glob('*/*/*.jar')) if (cache / group / name).is_dir() else []
+            if fallback:
+                matched = fallback[0]
+        if matched is None:
             raise RuntimeError('Missing cached dependency: ' + name)
+        cp.append(matched)
     if not all(p.is_file() for p in [java, javac] + cp):
         raise RuntimeError('JDK/SDK files are missing.')
     classes = out / 'classes'
     classes.mkdir(exist_ok=True)
     classpath = os.pathsep.join(str(p) for p in cp)
-    env = dict(os.environ, TMP=str(out), TEMP=str(out), PYTHONIOENCODING='utf-8', JAVA_TOOL_OPTIONS='-Dfile.encoding=UTF-8')
+    env = dict(
+        os.environ,
+        JAVA_HOME=str(args.java_home),
+        ANDROID_HOME=str(args.sdk),
+        ANDROID_SDK_ROOT=str(args.sdk),
+        GRADLE_USER_HOME=str(args.gradle_home),
+        TMP=str(out),
+        TEMP=str(out),
+        PYTHONIOENCODING='utf-8',
+        JAVA_TOOL_OPTIONS='-Dfile.encoding=UTF-8',
+    )
     flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     results = []
 
     def run(label, command):
         start = time.monotonic()
-        process = subprocess.run([str(v) for v in command], cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, timeout=120, **flags)
-        log = process.stdout.decode('utf-8', errors='replace')
+        try:
+            process = subprocess.run([str(v) for v in command], cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, timeout=120, **flags)
+            log = process.stdout.decode('utf-8', errors='replace')
+            returncode = process.returncode
+            summary = log.strip().splitlines()[-1] if log.strip() else ''
+        except subprocess.TimeoutExpired as exc:
+            raw = exc.stdout or b''
+            partial = raw.decode('utf-8', errors='replace') if isinstance(raw, (bytes, bytearray)) else str(raw)
+            summary = 'TIMEOUT after {}s'.format(exc.timeout)
+            log = (partial.rstrip() + '\n' if partial.strip() else '') + summary + '\n'
+            returncode = 124
         (out / (label + '.log')).write_text(log, encoding='utf-8')
-        results.append({'name': label, 'exit': process.returncode, 'seconds': round(time.monotonic() - start, 2),
-                        'summary': log.strip().splitlines()[-1] if log.strip() else ''})
-        print('{}: {}'.format(label, 'PASS' if process.returncode == 0 else 'FAIL'), flush=True)
-        return process.returncode
+        results.append({'name': label, 'exit': returncode, 'seconds': round(time.monotonic() - start, 2),
+                        'summary': summary})
+        print('{}: {}'.format(label, 'PASS' if returncode == 0 else 'FAIL'), flush=True)
+        return returncode
 
     tests = sorted((ROOT / 'car/tests').glob('*.java'))
     sourcepath = os.pathsep.join(str(ROOT / p) for p in ('app/src/main/java', 'player/src/main/java'))

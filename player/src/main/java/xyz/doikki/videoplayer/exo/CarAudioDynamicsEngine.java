@@ -104,7 +104,7 @@ public final class CarAudioDynamicsEngine {
 
     CarAudioDynamicsEngine() { reset(); }
 
-    void reset() {
+    private void resetLegacyState() {
         envDb = -19.0f;
         programDb = -19.0f;
         programActiveMs = 0f;
@@ -115,6 +115,20 @@ public final class CarAudioDynamicsEngine {
         gateOpen = false;
         Arrays.fill(scPrevX, 0f);
         Arrays.fill(scPrevY, 0f);
+    }
+
+    void resetStreamBuffers() {
+        resetLegacyState();
+        if (v8Engine != null) v8Engine.resetStreamBuffers();
+    }
+
+    void resetSource() {
+        resetLegacyState();
+        if (v8Engine != null) v8Engine.resetSource();
+    }
+
+    void reset() {
+        resetLegacyState();
         if (v8Engine != null) v8Engine.reset();
     }
 
@@ -275,7 +289,7 @@ public final class CarAudioDynamicsEngine {
             } else {
                 limiter = 1f + (limiter - 1f) * release;
             }
-            if (limiter < 0.9999f) {
+            if (limiter < 1f) {
                 for (int channel = 0; channel < channels; channel++) pcm[base + channel] *= limiter;
             }
         }

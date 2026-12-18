@@ -138,6 +138,7 @@ public final class DiagLog {
     private static final long UPLOAD_INTERVAL_MS = 30_000L;
     private static final long START_DELAY_MS = 5_000L;
     private static final long RETRY_INTERVAL_MS = 15_000L;
+    private static final long[] RETRY_BACKOFF_MS = {15_000L, 30_000L, 60_000L, 120_000L, 300_000L};
     private static final long TICK_INTERVAL_MS = 15_000L;
     private static final long FLUSH_DEBOUNCE_MS = 5_000L;
 
@@ -163,6 +164,8 @@ public final class DiagLog {
     /** 读写分离锁：FILE_LOCK 仅保护本地滚动日志文件缓冲与快照；UPLOAD_LOCK 串行化网络上传，绝不跨越网络持 FILE_LOCK。 */
     private static final Object FILE_LOCK = new Object();
     private static final Object UPLOAD_LOCK = new Object();
+    private static final Object CLIENT_LOCK = new Object();
+    private static final Object EXPORT_LOCK = new Object();
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
     /** 待写盘的标记（事件）队列；只在 DiagLog 内部使用。 */
     private static final java.util.concurrent.ConcurrentLinkedQueue<String> pendingMarkers =
@@ -178,8 +181,10 @@ public final class DiagLog {
     private static File currentPartFile;
     private static int currentPartIndex = -1;
     private static long currentPartSize = 0L;
+    private static FileOutputStream currentFileOut;
     private static BufferedOutputStream currentWriter;
     private static long lastFlushMs = 0L;
+    private static volatile long approxTotalBytes = 0L;
 
     private static Context app;
     private static String deviceId;
@@ -187,11 +192,14 @@ public final class DiagLog {
     private static volatile long startMs;
     private static volatile long lastUploadMs;
     private static volatile long lastAttemptMs;
+    private static volatile int consecutiveUploadFailures = 0;
     private static volatile String lastError = "";
     private static volatile boolean drainNow;
     private static volatile OkHttpClient cachedBaseClient;
     private static volatile OkHttpClient cachedDiagClient;
     private static volatile OkHttpClient cachedDirectClient;
+    private static volatile int cachedProxyPort = -1;
+    private static volatile OkHttpClient cachedProxyClient;
     /** 已成功上传到的位置，格式 {@code <partIndex>:<byteOffset>}；真值以 cursor.txt 为准。 */
     private static volatile String cursor = "";
 
@@ -219,6 +227,7 @@ public final class DiagLog {
     /** 设置页手动「立即上传」：强制补传一次。 */
     public static void uploadNow() {
         if (app == null) return;
+        consecutiveUploadFailures = 0;
         SCHED.execute(() -> {
             writeMarker("=== manual upload requested ===");
             lastAttemptMs = System.currentTimeMillis();
@@ -226,6 +235,33 @@ public final class DiagLog {
             uploadDue(true, "manual");
             CabinAudioRecorder.get().retryPendingUploads();
         });
+    }
+
+    /**
+     * 退出应用前同步排空待写标记并将本地滚动日志缓冲刷盘（fsync），在 {@code timeoutMs} 内返回。
+     */
+    public static void flushSync(long timeoutMs) {
+        if (app == null) return;
+        long budgetMs = Math.max(0L, timeoutMs);
+        long deadline = System.currentTimeMillis() + budgetMs;
+        if (budgetMs > 0L) {
+            try {
+                java.util.concurrent.Future<?> drainFuture = MARKER_WRITER.submit(() -> {
+                    String message;
+                    while ((message = pendingMarkers.poll()) != null) {
+                        pendingMarkerCount.decrementAndGet();
+                        writeMarker("EVENT " + message);
+                    }
+                });
+                long waitMs = Math.max(1L, deadline - System.currentTimeMillis());
+                drainFuture.get(waitMs, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {
+                // Best effort within timeoutMs; flush whatever is already buffered below.
+            }
+        }
+        synchronized (FILE_LOCK) {
+            flushAndSyncWriterLocked();
+        }
     }
 
     /** 播放暂停/切出/倒车切屏时非阻塞快速补传，带 5 秒防抖，避免停车熄火丢失最后一批。 */
@@ -297,7 +333,7 @@ public final class DiagLog {
         String err = lastError;
         String suffix = (err == null || err.isEmpty()) ? "" : (" · 异常 " + err);
         return String.format(Locale.US, "v2 · 设备 %s · 本地 %.1f MB · 上次 %s%s",
-                deviceId, totalBytes() / 1024.0 / 1024.0, last, suffix);
+                deviceId, Math.max(0L, approxTotalBytes) / 1024.0 / 1024.0, last, suffix);
     }
 
     /**
@@ -389,11 +425,13 @@ public final class DiagLog {
                     rolloverPartLocked(dir);
                 }
                 if (currentWriter == null) {
-                    currentWriter = new BufferedOutputStream(new FileOutputStream(currentPartFile, true), 8192);
+                    currentFileOut = new FileOutputStream(currentPartFile, true);
+                    currentWriter = new BufferedOutputStream(currentFileOut, 8192);
                 }
                 currentWriter.write(line);
                 if (needNewline) currentWriter.write('\n');
                 currentPartSize += writeLen;
+                approxTotalBytes += writeLen;
                 long now = System.currentTimeMillis();
                 if (now - lastFlushMs >= FLUSH_INTERVAL_MS) {
                     currentWriter.flush();
@@ -412,6 +450,9 @@ public final class DiagLog {
     private static void ensureCurrentPartLocked(File dir) {
         if (currentPartFile != null && currentPartIndex > 0) return;
         File[] existing = parts(dir);
+        long total = 0L;
+        for (File f : existing) total += f.length();
+        approxTotalBytes = total;
         if (existing.length == 0) {
             currentPartIndex = 1;
             currentPartFile = new File(dir, partName(currentPartIndex));
@@ -428,18 +469,36 @@ public final class DiagLog {
         currentPartIndex += 1;
         currentPartFile = new File(dir, partName(currentPartIndex));
         currentPartSize = 0L;
+        long total = 0L;
         for (File old : parts(dir)) {
             if (partIndex(old) <= currentPartIndex - MAX_PARTS) {
                 //noinspection ResultOfMethodCallIgnored
                 old.delete();
+            } else {
+                total += old.length();
             }
         }
+        approxTotalBytes = total;
     }
 
     private static void flushWriterLocked() {
         if (currentWriter != null) {
             try {
                 currentWriter.flush();
+                lastFlushMs = System.currentTimeMillis();
+            } catch (Throwable ignored) {
+                closeWriterLocked();
+            }
+        }
+    }
+
+    private static void flushAndSyncWriterLocked() {
+        if (currentWriter != null) {
+            try {
+                currentWriter.flush();
+                if (currentFileOut != null) {
+                    currentFileOut.getFD().sync();
+                }
                 lastFlushMs = System.currentTimeMillis();
             } catch (Throwable ignored) {
                 closeWriterLocked();
@@ -458,6 +517,7 @@ public final class DiagLog {
             } catch (Throwable ignored) {
             }
             currentWriter = null;
+            currentFileOut = null;
         }
     }
 
@@ -499,8 +559,13 @@ public final class DiagLog {
             if (saved.matches("[0-9]+:[0-9]+")) {
                 int part = Integer.parseInt(saved.substring(0, saved.indexOf(':')));
                 File[] existing = parts(dir());
-                if (existing.length > 0 && part < partIndex(existing[0])) {
-                    return partIndex(existing[0]) + ":0";
+                if (existing.length == 0) {
+                    return "1:0";
+                }
+                int minPart = partIndex(existing[0]);
+                int maxPart = partIndex(existing[existing.length - 1]);
+                if (part < minPart || part > maxPart) {
+                    return minPart + ":0";
                 }
                 return saved;
             }
@@ -518,12 +583,25 @@ public final class DiagLog {
         }
     }
 
-    /** 直接落盘并 fsync；pending 与 cursor 都先写成功才允许发网络请求。 */
+    /** 原子落盘并 fsync（先写 .tmp 再 renameTo）；pending 与 cursor 都先写成功才允许发网络请求。 */
     private static void persist(File target, byte[] data) throws Exception {
-        try (FileOutputStream out = new FileOutputStream(target, false)) {
+        File parent = target.getParentFile();
+        File tmp = new File(parent != null ? parent : dir(), target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp, false)) {
             out.write(data);
             out.flush();
             out.getFD().sync();
+        }
+        if (!tmp.renameTo(target)) {
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            if (!tmp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw new IOException("atomic rename failed: " + target.getName());
+            }
         }
     }
 
@@ -578,16 +656,17 @@ public final class DiagLog {
             String recordKey = "logs/tvboxos-car-2880/records/" + device + "-" + batch + ".json";
             String dateKey = "logs/tvboxos-car-2880/dates/" + date + ".json";
 
+            final String base = activeBase;
             latest.put("schema", "tvbox-online-log-v1");
             latest.put("publishedAt", System.currentTimeMillis());
             latest.put("date", date);
-            latest.put("sourceJson", activeBase + recordKey);
-            latest.put("sourceGzip", activeBase + objectKey);
+            latest.put("sourceJson", base + recordKey);
+            latest.put("sourceGzip", base + objectKey);
             latest.put("sourceGzipBytes", body.length);
             latest.put("sourceGzipSha256Prefix", sha256Hex(body));
             latest.put("rawLogBytes", raw.length);
-            latest.put("dateIndex", activeBase + dateKey);
-            latest.put("latestUrl", activeBase + LATEST_OBJECT);
+            latest.put("dateIndex", base + dateKey);
+            latest.put("latestUrl", base + LATEST_OBJECT);
 
             return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, true);
         } catch (Throwable error) {
@@ -642,6 +721,10 @@ public final class DiagLog {
             if (publishPreparedPublicRecord(record, recordKey, dateKey, gzipKey, false)) {
                 writeMarker("public index retry ok key=" + recordKey);
             }
+        } catch (org.json.JSONException corrupt) {
+            Log.w(TAG, "corrupt pending_index.json deleted: " + corrupt.getMessage());
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
         } catch (Throwable error) {
             Log.w(TAG, "retry pending index failed=" + error.getClass().getSimpleName());
         }
@@ -667,40 +750,76 @@ public final class DiagLog {
     /** 主通道：复用 App 的 DoH/代理配置，但强制 HTTP/1.1 + IPv4 优先，避免移动网 HTTP/2 复用断流与 IPv6 不可达。 */
     private static OkHttpClient httpClient() {
         OkHttpClient base = OkGoHelper.getDefaultClient();
-        if (base != null && base == cachedBaseClient && cachedDiagClient != null) {
-            return cachedDiagClient;
+        OkHttpClient existing = cachedDiagClient;
+        if (base != null && base == cachedBaseClient && existing != null) {
+            return existing;
         }
-        OkHttpClient.Builder builder = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
-                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                .retryOnConnectionFailure(true)
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(20, TimeUnit.SECONDS);
-        if (base != null) {
-            builder.dns(ipv4FirstDns(base.dns()));
-        } else {
-            builder.dns(ipv4FirstDns(Dns.SYSTEM));
+        synchronized (CLIENT_LOCK) {
+            if (base != null && base == cachedBaseClient && cachedDiagClient != null) {
+                return cachedDiagClient;
+            }
+            OkHttpClient.Builder builder = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
+                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                    .retryOnConnectionFailure(true)
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .writeTimeout(20, TimeUnit.SECONDS)
+                    .callTimeout(30, TimeUnit.SECONDS);
+            if (base != null) {
+                builder.dns(ipv4FirstDns(base.dns()));
+            } else {
+                builder.dns(ipv4FirstDns(Dns.SYSTEM));
+            }
+            OkHttpClient client = builder.build();
+            cachedBaseClient = base;
+            cachedDiagClient = client;
+            return client;
         }
-        OkHttpClient client = builder.build();
-        cachedBaseClient = base;
-        cachedDiagClient = client;
-        return client;
     }
 
     /** 兜底直连通道：当代理端口未就绪或 DoH 异常导致 SocketException 时，自动回退无代理系统直连 HTTP/1.1。 */
     private static OkHttpClient directFallbackClient() {
-        if (cachedDirectClient != null) return cachedDirectClient;
-        OkHttpClient client = new OkHttpClient.Builder()
-                .proxy(Proxy.NO_PROXY)
-                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                .dns(ipv4FirstDns(Dns.SYSTEM))
-                .retryOnConnectionFailure(true)
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(20, TimeUnit.SECONDS)
-                .build();
-        cachedDirectClient = client;
-        return client;
+        OkHttpClient existing = cachedDirectClient;
+        if (existing != null) return existing;
+        synchronized (CLIENT_LOCK) {
+            if (cachedDirectClient != null) return cachedDirectClient;
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .proxy(Proxy.NO_PROXY)
+                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                    .dns(ipv4FirstDns(Dns.SYSTEM))
+                    .retryOnConnectionFailure(true)
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .writeTimeout(20, TimeUnit.SECONDS)
+                    .callTimeout(30, TimeUnit.SECONDS)
+                    .build();
+            cachedDirectClient = client;
+            return client;
+        }
+    }
+
+    /** 本机代理兜底通道：按端口缓存并共享 directFallbackClient 的 Dispatcher 与 ConnectionPool。 */
+    private static OkHttpClient proxyFallbackClient(int proxyPort) {
+        if (cachedProxyPort == proxyPort && cachedProxyClient != null) {
+            return cachedProxyClient;
+        }
+        synchronized (CLIENT_LOCK) {
+            if (cachedProxyPort == proxyPort && cachedProxyClient != null) {
+                return cachedProxyClient;
+            }
+            OkHttpClient client = directFallbackClient().newBuilder()
+                    .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxyPort)))
+                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                    .retryOnConnectionFailure(true)
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .writeTimeout(20, TimeUnit.SECONDS)
+                    .callTimeout(30, TimeUnit.SECONDS)
+                    .build();
+            cachedProxyPort = proxyPort;
+            cachedProxyClient = client;
+            return client;
+        }
     }
 
     private static final int[] LOCAL_PROXY_PORTS = {7890, 7897, 7891, 10809};
@@ -729,15 +848,7 @@ public final class DiagLog {
         int proxyPort = probeLocalProxyPort();
         if (proxyPort > 0) {
             try {
-                OkHttpClient proxyClient = new OkHttpClient.Builder()
-                        .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxyPort)))
-                        .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                        .retryOnConnectionFailure(true)
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .readTimeout(20, TimeUnit.SECONDS)
-                        .writeTimeout(20, TimeUnit.SECONDS)
-                        .build();
-                return proxyClient.newCall(request).execute();
+                return proxyFallbackClient(proxyPort).newCall(request).execute();
             } catch (IOException proxyErr) {
                 Log.w(TAG, "local proxy :" + proxyPort + " failed (" + formatError(proxyErr) + ")");
             }
@@ -756,68 +867,84 @@ public final class DiagLog {
         File logDir = new File(ctx.getFilesDir(), "diaglog");
         if (!logDir.exists()) //noinspection ResultOfMethodCallIgnored
             logDir.mkdirs();
-        String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-        File internalZip = new File(logDir, "latest-diag.zip");
-        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(internalZip, false))) {
-            // 1. Summary text
-            String summary = "device=" + currentDeviceId()
-                    + "\nversion=" + currentAppVersion()
-                    + "\nexportedAt=" + ts
-                    + "\ndiagStatus=" + status()
-                    + "\ncabinRec=" + CabinAudioRecorder.get().statusSummary()
-                    + "\n";
-            zos.putNextEntry(new ZipEntry("summary.txt"));
-            zos.write(summary.getBytes(UTF8));
-            zos.closeEntry();
+        synchronized (EXPORT_LOCK) {
+            String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+            File internalZip = new File(logDir, "latest-diag.zip");
+            File tmpZip = new File(logDir, "latest-diag.zip.tmp");
+            try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(tmpZip, false))) {
+                // 1. Summary text
+                String summary = "device=" + currentDeviceId()
+                        + "\nversion=" + currentAppVersion()
+                        + "\nexportedAt=" + ts
+                        + "\ndiagStatus=" + status()
+                        + "\ncabinRec=" + CabinAudioRecorder.get().statusSummary()
+                        + "\n";
+                zos.putNextEntry(new ZipEntry("summary.txt"));
+                zos.write(summary.getBytes(UTF8));
+                zos.closeEntry();
 
-            // 2. Rolling log parts + pending meta (briefly hold FILE_LOCK to flush & snapshot logs)
-            synchronized (FILE_LOCK) {
-                flushWriterLocked();
-                File[] logFiles = logDir.listFiles();
-                if (logFiles != null) {
-                    Arrays.sort(logFiles, Comparator.comparing(File::getName));
-                    for (File f : logFiles) {
-                        if (!f.isFile()) continue;
-                        String name = f.getName();
-                        if (name.endsWith(".log") || name.endsWith(".json") || name.equals("cursor.txt")) {
-                            addFileToZip(zos, "logs/" + name, f);
+                // 2. Rolling log parts + pending meta (briefly hold FILE_LOCK to flush & snapshot logs)
+                synchronized (FILE_LOCK) {
+                    flushWriterLocked();
+                    File[] logFiles = logDir.listFiles();
+                    if (logFiles != null) {
+                        Arrays.sort(logFiles, Comparator.comparing(File::getName));
+                        for (File f : logFiles) {
+                            if (!f.isFile()) continue;
+                            String name = f.getName();
+                            if (name.endsWith(".log") || name.endsWith(".json") || name.equals("cursor.txt")) {
+                                addFileToZip(zos, "logs/" + name, f);
+                            }
                         }
                     }
                 }
-            }
 
-            // 3. Recorded cabin audio clips & sidecars
-            File audioDir = new File(logDir, "audio");
-            File[] audioFiles = audioDir.listFiles();
-            if (audioFiles != null) {
-                Arrays.sort(audioFiles, Comparator.comparing(File::getName));
-                for (File f : audioFiles) {
-                    if (f.isFile()) addFileToZip(zos, "audio/" + f.getName(), f);
+                // 3. Recorded cabin audio clips & sidecars
+                File audioDir = new File(logDir, "audio");
+                File[] audioFiles = audioDir.listFiles();
+                if (audioFiles != null) {
+                    Arrays.sort(audioFiles, Comparator.comparing(File::getName));
+                    for (File f : audioFiles) {
+                        if (f.isFile()) addFileToZip(zos, "audio/" + f.getName(), f);
+                    }
+                }
+                zos.flush();
+            } catch (Throwable error) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpZip.delete();
+                Log.w(TAG, "exportDiagnosticZip failed: " + error.getClass().getSimpleName());
+                return null;
+            }
+            if (!tmpZip.renameTo(internalZip)) {
+                if (internalZip.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    internalZip.delete();
+                }
+                if (!tmpZip.renameTo(internalZip)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpZip.delete();
+                    return null;
                 }
             }
-            zos.flush();
-        } catch (Throwable error) {
-            Log.w(TAG, "exportDiagnosticZip failed: " + error.getClass().getSimpleName());
-            return null;
-        }
 
-        // Copy to public Downloads if writable (best effort)
-        File targetDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        if (targetDir == null || (!targetDir.exists() && !targetDir.mkdirs()) || !targetDir.canWrite()) {
-            targetDir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        }
-        if (targetDir != null) {
-            File out = new File(targetDir, "TVBox-Diag-" + ts + ".zip");
-            try (FileInputStream in = new FileInputStream(internalZip);
-                 FileOutputStream fos = new FileOutputStream(out, false)) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                return out;
-            } catch (Throwable ignored) {
+            // Copy to public Downloads if writable (best effort)
+            File targetDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (targetDir == null || (!targetDir.exists() && !targetDir.mkdirs()) || !targetDir.canWrite()) {
+                targetDir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
             }
+            if (targetDir != null) {
+                File out = new File(targetDir, "TVBox-Diag-" + ts + ".zip");
+                try (FileInputStream in = new FileInputStream(internalZip);
+                     FileOutputStream fos = new FileOutputStream(out, false)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    return out;
+                } catch (Throwable ignored) {
+                }
+            }
+            return internalZip;
         }
-        return internalZip;
     }
 
     private static void addFileToZip(ZipOutputStream zos, String entryName, File file) {
@@ -903,7 +1030,8 @@ public final class DiagLog {
 
         String batch = latest.optString("batch", "");
         for (int i = records.length() - 1; i >= 0; i--) {
-            if (batch.equals(records.optJSONObject(i).optString("batch", ""))) {
+            JSONObject existingItem = records.optJSONObject(i);
+            if (existingItem != null && batch.equals(existingItem.optString("batch", ""))) {
                 records.remove(i);
             }
         }
@@ -979,8 +1107,10 @@ public final class DiagLog {
                 fromOffset = 0;
                 cur = fromPart + ":0";
             }
-            if (fromPart < partIndex(parts[0])) {
-                fromPart = partIndex(parts[0]);
+            int minPart = partIndex(parts[0]);
+            int maxPart = partIndex(parts[parts.length - 1]);
+            if (fromPart < minPart || fromPart > maxPart) {
+                fromPart = minPart;
                 fromOffset = 0;
                 cur = fromPart + ":0";
             }
@@ -1040,6 +1170,7 @@ public final class DiagLog {
             meta.put("nextCursor", nextCursor);
             meta.put("reason", reason);
             meta.put("bytes", body.length);
+            meta.put("rawBytes", logBytes.length);
             meta.put("sha256", sha256Hex(body));
             meta.put("createdAt", System.currentTimeMillis());
             // 请求体与元数据先落盘（fsync），再发网络；进程被杀也不丢。
@@ -1066,9 +1197,10 @@ public final class DiagLog {
         try {
             long now = System.currentTimeMillis();
             if (now - startMs < START_DELAY_MS) return;
+            long retryWaitMs = RETRY_BACKOFF_MS[Math.min(consecutiveUploadFailures, RETRY_BACKOFF_MS.length - 1)];
             boolean due = drainNow
                     || (now - lastUploadMs >= UPLOAD_INTERVAL_MS
-                        && now - lastAttemptMs >= RETRY_INTERVAL_MS);
+                        && now - lastAttemptMs >= retryWaitMs);
             if (!due) return;
             lastAttemptMs = now;
             drainNow = false;
@@ -1114,6 +1246,7 @@ public final class DiagLog {
     private static void uploadDue(boolean force, String reason) {
         synchronized (UPLOAD_LOCK) {
             if (app == null) return;
+            if (UPLOAD_TOKEN == null || UPLOAD_TOKEN.isEmpty()) return;
             if (pendingIndex().isFile() && pendingIndex().length() > 0) {
                 retryPendingPublicIndex();
                 if (pendingIndex().isFile() && pendingIndex().length() > 0) {
@@ -1147,10 +1280,13 @@ public final class DiagLog {
             String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
             // 主通道（阿里云）→ 备用（R2）：谁成功就把 activeBase 粘在谁上面，索引链接才不会指错主机。
             if (!putPublicObject(objectKey, body, "application/gzip")) {
-                Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError);
+                consecutiveUploadFailures = Math.min(consecutiveUploadFailures + 1, RETRY_BACKOFF_MS.length - 1);
+                Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError
+                        + " backoff=" + RETRY_BACKOFF_MS[consecutiveUploadFailures] + "ms");
                 if (!force) lastAttemptMs = System.currentTimeMillis();
                 return;  // pending 保留，下次原样重发
             }
+            consecutiveUploadFailures = 0;
             // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
             if (publishLatestIndex(body, objectKey)) {
                 lastError = "";
@@ -1165,8 +1301,9 @@ public final class DiagLog {
                     + " cursor=" + nextCursor + " base=" + activeBase);
             // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
             CabinAudioRecorder.get().retryPendingUploads();
-            // 这一批读满说明还有积压：下一个 tick 立即续传。
-            if (body.length >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
+            // 这一批读满说明还有积压：按未压缩原始日志长度判定，避免 gzip 压缩后永远小于阈值。
+            int rawBytes = meta.optInt("rawBytes", body.length);
+            if (rawBytes >= MAX_RAW_LOG_BYTES / 2) drainNow = true;
             if (!force) lastAttemptMs = System.currentTimeMillis();
         }
     }

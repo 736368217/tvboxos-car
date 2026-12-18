@@ -339,8 +339,10 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback,
     @Override
     protected void setPlayState(int state) {
         super.setPlayState(state);
-        if (state == STATE_PREPARED || state == STATE_PLAYING || state == STATE_BUFFERED) {
-            CarEnhance.applyAudio(this);
+        // PREPARED / PLAYING 是换集与新起播的入库点：强制下发，覆盖新引擎的默认 1.0。
+        boolean readyOrPlaying = state == STATE_PREPARED || state == STATE_PLAYING;
+        if (readyOrPlaying || state == STATE_BUFFERED) {
+            CarEnhance.applyAudio(this, readyOrPlaying);
         }
         if (mRenderView instanceof xyz.doikki.videoplayer.render.GlEnhanceRenderView) {
             boolean active = state == STATE_PLAYING || (state == STATE_BUFFERED && isPlaying());
@@ -423,9 +425,7 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback,
     @Override
     protected void setPlayerState(int state) {
         super.setPlayerState(state);
-        // PREPARED / PLAYING 是换集与新起播的入库点：强制下发，覆盖新引擎的默认 1.0。
-        boolean readyOrPlaying = state == STATE_PREPARED || state == STATE_PLAYING;
-        CarEnhance.applyAudio(this, readyOrPlaying);
+        CarEnhance.applyAudio(this);
     }
 
     /** ExoPlayer 走 PCM 采样增益（不依赖车机系统音效）；其它引擎返回 false。 */

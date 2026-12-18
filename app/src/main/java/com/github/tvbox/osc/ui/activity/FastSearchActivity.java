@@ -197,7 +197,9 @@ public class FastSearchActivity extends BaseActivity {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 FastClickCheckUtil.check(view);
-                Movie.Video video = searchAdapter.getData().get(position);
+                List<Movie.Video> data = searchAdapter.getData();
+                if (position < 0 || position >= data.size()) return;
+                Movie.Video video = data.get(position);
                 if (video != null) {
                     openSearchVideo(video, false);
                 }
@@ -227,7 +229,9 @@ public class FastSearchActivity extends BaseActivity {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 FastClickCheckUtil.check(view);
-                Movie.Video video = searchAdapterFilter.getData().get(position);
+                List<Movie.Video> data = searchAdapterFilter.getData();
+                if (position < 0 || position >= data.size()) return;
+                Movie.Video video = data.get(position);
                 if (video != null) {
                     openSearchVideo(video, true);
                 }
@@ -244,7 +248,9 @@ public class FastSearchActivity extends BaseActivity {
         searchWordAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
-                String str = searchWordAdapter.getData().get(position);
+                List<String> data = searchWordAdapter.getData();
+                if (position < 0 || position >= data.size()) return;
+                String str = data.get(position);
                 search(str);
             }
         });
@@ -356,7 +362,8 @@ public class FastSearchActivity extends BaseActivity {
         if (TextUtils.isEmpty(spName)) return;
         selectedWordName = spName;
         setSelectedWordName(spName);
-        if (TextUtils.equals(spName, SEARCH_ALL_NAME)) {
+        isFilterMode = !TextUtils.equals(spName, SEARCH_ALL_NAME);
+        if (!isFilterMode) {
             mGridView.setVisibility(View.VISIBLE);
             mGridViewFilter.setVisibility(View.GONE);
             return;
@@ -549,6 +556,7 @@ public class FastSearchActivity extends BaseActivity {
         cancel();
         showLoading();
         this.searchTitle = title;
+        quickSearchWord.clear();
         fenci();
         mGridView.setVisibility(View.INVISIBLE);
         mGridViewFilter.setVisibility(View.GONE);
@@ -1090,6 +1098,7 @@ public class FastSearchActivity extends BaseActivity {
             } catch (Throwable th) {
                 th.printStackTrace();
                 if (markSearchFinished(sourceKey, searchToken)) {
+                    releaseSearchSlotAndStartNext(sourceKey, searchToken);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {

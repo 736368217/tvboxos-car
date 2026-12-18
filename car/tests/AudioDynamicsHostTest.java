@@ -465,6 +465,109 @@ public final class AudioDynamicsHostTest {
         }
     }
 
+
+    /** r118: onFlush() (seek) must preserve noiseAdapt and programDb so dialogue does not dip/pump across seeks. */
+    private static void verifyFlushPreservesNoiseAdaptAndProgramDb() throws Exception {
+        try {
+            AudioGainProcessor p = AudioGainProcessor.create();
+            p.setMode(Mode.CAR_DIALOGUE_V8);
+            p.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+            p.flush();
+
+            AudioGainProcessor.updateCabinNoiseFloorDb(-52.0f);
+            short[] quietVocal = toneFreq(48000, 2, 100, .04472136, 1000.0); // -30 dBFS RMS
+            double preFlushOut = db(settle(p, quietVocal, 260), 0); // 26 s -> noiseAdapt > 0.5 & programDb settled
+            float preFlushAdapt = p.v8NoiseAdapt();
+            check(preFlushAdapt > 0.5f,
+                    "pre-flush highway noiseAdapt should exceed 0.5, got " + preFlushAdapt);
+
+            // Simulate ExoPlayer seek: calls onFlush() -> dynamics.resetStreamBuffers().
+            p.flush();
+            float postFlushAdapt = p.v8NoiseAdapt();
+            check(Math.abs(postFlushAdapt - preFlushAdapt) < 1e-4f,
+                    "onFlush() must preserve noiseAdapt across seek: pre=" + preFlushAdapt + " post=" + postFlushAdapt);
+
+            // First 2 packets after seek (skipping 15 ms lookahead prime on packet 1) must keep leveled programDb.
+            run(p, quietVocal);
+            double postFlushOut = db(run(p, quietVocal), 0);
+            check(Math.abs(postFlushOut - preFlushOut) <= 1.5,
+                    "onFlush() must preserve programDb across seek: pre=" + preFlushOut + " post=" + postFlushOut);
+        } finally {
+            AudioGainProcessor.clearCabinNoiseFloor();
+        }
+    }
+
+    /** r118: Mode.ORIGINAL and Mode.OFF (gain=1f) bypass paths must still update latestOutputRmsDb. */
+    private static void verifyBypassModesUpdateLatestOutputRmsDb() throws Exception {
+        short[] hotTone = toneFreq(48000, 2, 100, .4472, 1000.0); // -10 dBFS RMS
+
+        AudioGainProcessor pOrig = AudioGainProcessor.create();
+        pOrig.setMode(Mode.ORIGINAL);
+        pOrig.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+        pOrig.flush();
+        run(pOrig, hotTone);
+        float origRms = AudioGainProcessor.latestOutputRmsDb();
+        check(origRms >= -13.0f && origRms <= -7.0f,
+                "Mode.ORIGINAL must update latestOutputRmsDb near -10 dBFS, got " + origRms);
+
+        AudioGainProcessor pOff = AudioGainProcessor.create();
+        pOff.setMode(Mode.OFF);
+        pOff.setGain(1f);
+        pOff.configure(new AudioFormat(48000, 2, C.ENCODING_PCM_16BIT));
+        pOff.flush();
+        run(pOff, hotTone);
+        float offRms = AudioGainProcessor.latestOutputRmsDb();
+        check(offRms >= -13.0f && offRms <= -7.0f,
+                "Mode.OFF (gain=1f) must update latestOutputRmsDb near -10 dBFS, got " + offRms);
+    }
+
+    /** r118: 5.1 (6-channel) LFE (ch==3) 60 Hz rumble must not suppress Center (ch==2) -28 dBFS dialogue. */
+    private static void verifyFivePointOneLfeExclusionAndCenterDialogue() throws Exception {
+        int rate = 48000;
+        int channels = 6;
+        int frames = rate / 10; // 100 ms
+        short[] pcm51 = new short[frames * channels];
+        double lfeAmp = 0.45;       // loud 60 Hz LFE rumble
+        double centerAmp = 0.05623; // -28 dBFS RMS dialogue on Center (ch==2)
+        double bedAmp = 0.002;      // quiet L/R/LS/RS ambience
+        for (int f = 0; f < frames; f++) {
+            short lfe = (short) Math.round(32767.0 * lfeAmp * Math.sin(2.0 * Math.PI * 60.0 * f / rate));
+            short center = (short) Math.round(32767.0 * centerAmp * Math.sin(2.0 * Math.PI * 1000.0 * f / rate));
+            short bed = (short) Math.round(32767.0 * bedAmp * Math.sin(2.0 * Math.PI * 300.0 * f / rate));
+            int base = f * channels;
+            pcm51[base] = bed;         // L
+            pcm51[base + 1] = bed;     // R
+            pcm51[base + 2] = center;  // C (dialogue)
+            pcm51[base + 3] = lfe;     // LFE
+            pcm51[base + 4] = bed;     // LS
+            pcm51[base + 5] = bed;     // RS
+        }
+
+        AudioGainProcessor p = AudioGainProcessor.create();
+        p.setMode(Mode.CAR_DIALOGUE_V8);
+        p.configure(new AudioFormat(rate, channels, C.ENCODING_PCM_16BIT));
+        p.flush();
+
+        short[] out = settle(p, pcm51, 80); // 8 s settle
+        double centerInEnergy = 0d;
+        double centerOutEnergy = 0d;
+        for (int f = 0; f < frames; f++) {
+            double ci = pcm51[f * channels + 2] / 32768.0;
+            double co = out[f * channels + 2] / 32768.0;
+            centerInEnergy += ci * ci;
+            centerOutEnergy += co * co;
+        }
+        double centerInDb = 10.0 * Math.log10(centerInEnergy / frames);
+        double centerOutDb = 10.0 * Math.log10(centerOutEnergy / frames);
+        double centerLiftDb = centerOutDb - centerInDb;
+        float ceiling = CarAudioDynamicsEngine.SAMPLE_PEAK_CEILING * 32768;
+        check(centerLiftDb >= 1.5,
+                "5.1 Center -28 dBFS dialogue must get clear lift despite loud 60 Hz LFE: in="
+                        + centerInDb + " out=" + centerOutDb + " lift=" + centerLiftDb);
+        check(peak(out) <= ceiling + 1,
+                "5.1 output peak must stay within -1.5 dBFS ceiling: " + peak(out));
+    }
+
     public static void main(String[] args) throws Exception {
         exercise(Mode.CAR_BALANCED, 48000, 2, -19.2f, -17.3f, 5.0f, 8.2f);
         exercise(Mode.CAR_BALANCED, 44100, 1, -19.2f, -17.3f, 5.0f, 8.2f);
@@ -476,6 +579,9 @@ public final class AudioDynamicsHostTest {
         verifySidechainHpf();
         verifyV8Engine();
         verifyV8NoiseAdaptation();
+        verifyFlushPreservesNoiseAdaptAndProgramDb();
+        verifyBypassModesUpdateLatestOutputRmsDb();
+        verifyFivePointOneLfeExclusionAndCenterDialogue();
         check(Mode.fromPreference(null, false) == Mode.OFF && Mode.fromPreference(null, true) == Mode.CAR_BALANCED,
                 "legacy off/on migration");
         check(Mode.fromPreference(2, false) == Mode.CAR_HIGHWAY && Mode.fromPreference(0, true) == Mode.OFF,

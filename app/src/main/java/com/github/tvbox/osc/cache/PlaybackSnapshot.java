@@ -74,9 +74,18 @@ public final class PlaybackSnapshot {
         return context == null ? "" : prefs(context).getString(KEY_NAME, "");
     }
 
+    public static int playIndex(Context context) {
+        return context == null ? 0 : Math.max(0, prefs(context).getInt(KEY_INDEX, 0));
+    }
+
     /** 恢复后清掉，避免下次冷启动误回到旧片子。 */
     public static void clear(Context context) {
         if (context != null) prefs(context).edit().putBoolean(KEY_VALID, false).apply();
+    }
+
+    /** 同步清除快照，用于用户主动退出或进程即将结束时确保落盘。 */
+    public static void clearSync(Context context) {
+        if (context != null) prefs(context).edit().putBoolean(KEY_VALID, false).commit();
     }
 
     private static String nullToEmpty(String value) {

@@ -51,6 +51,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     private static final long BUFFERING_TIMEOUT_MS = 10_000;
     private static final long RECOVERY_SUCCESS_PROGRESS_MS = 5_000;
     private static final long MEANINGFUL_BUFFER_ADVANCE_MS = 2_000;
+    private static final int MAX_SPEED_DEFERRED_CHECKS = 3;
     private static AudioTrackMemory memory;
     private volatile long internalSubtitleDelayUs;
     private volatile float audioGain = 1f;
@@ -67,19 +68,31 @@ public class ExoPlayer extends ExoMediaPlayer {
     private long bufferingRecoveryReadyPosition = C.TIME_UNSET;
     private long bufferingPosition;
     private long bufferingBufferedPosition;
+    private int bufferingSpeedDeferrals;
     private final Runnable bufferingTimeout = new Runnable() {
         @Override
         public void run() {
-            if (!shouldCheckBuffering()) return;
+            if (!shouldCheckBuffering()) {
+            bufferingSpeedDeferrals = 0;
+            return;
+        }
             long position = mInternalPlayer.getCurrentPosition();
             long bufferedPosition = mInternalPlayer.getBufferedPosition();
             long speedKBps = xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L;
-            if (position != bufferingPosition
-                    || bufferedPosition >= bufferingBufferedPosition + MEANINGFUL_BUFFER_ADVANCE_MS
-                    || (mInternalPlayer.isLoading() && speedKBps >= 32L)) {
+            boolean progressed = position != bufferingPosition
+                    || bufferedPosition >= bufferingBufferedPosition + MEANINGFUL_BUFFER_ADVANCE_MS;
+            if (progressed) {
+                bufferingSpeedDeferrals = 0;
                 scheduleBufferingCheck();
                 return;
             }
+            if (mInternalPlayer.isLoading() && speedKBps >= 32L
+                    && bufferingSpeedDeferrals < MAX_SPEED_DEFERRED_CHECKS) {
+                bufferingSpeedDeferrals++;
+                scheduleBufferingCheck();
+                return;
+            }
+            bufferingSpeedDeferrals = 0;
             LOG.i("echo-exo-buffering-stalled position=" + position
                     + ", buffered=" + bufferedPosition + ", loading=" + mInternalPlayer.isLoading()
                     + ", speed=" + mInternalPlayer.getPlaybackParameters().speed
@@ -99,7 +112,12 @@ public class ExoPlayer extends ExoMediaPlayer {
             //（避免复用已被熔断或关闭的旧 HlsPrefetchEngine），确认恢复播放后后续独立卡顿可再次恢复。
             mMediaSourceHelper.onNetworkFailure(currentPlayPath);
             if (currentPlayPath != null) {
-                mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath, currentHeaders);
+                Map<String, String> headersCopy = currentHeaders != null ? new HashMap<>(currentHeaders) : null;
+                if (mMediaSource instanceof com.google.android.exoplayer2.source.hls.HlsMediaSource) {
+                    mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, headersCopy);
+                } else {
+                    mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath, headersCopy);
+                }
             }
             mInternalPlayer.setMediaSource(mMediaSource, position);
             mInternalPlayer.prepare();
@@ -375,6 +393,7 @@ public class ExoPlayer extends ExoMediaPlayer {
         vodPlaybackReady = false;
         bufferingRecoveryAttempted = false;
         bufferingRecoveryReadyPosition = C.TIME_UNSET;
+        bufferingSpeedDeferrals = 0;
     }
 
     private void logBufferingDecoders(String stage) {
@@ -403,6 +422,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     public void seekTo(long time) {
         bufferingRecoveryAttempted = false;
         bufferingRecoveryReadyPosition = C.TIME_UNSET;
+        bufferingSpeedDeferrals = 0;
         super.seekTo(time);
         scheduleBufferingCheck();
     }
@@ -516,8 +536,7 @@ public class ExoPlayer extends ExoMediaPlayer {
                 }
             }
             if (fallback > 0f) {
-                sourceFpsEstimator.onDeclaredFrameRate(fallback);
-                return sourceFpsEstimator.getFrameRate();
+                return fallback;
             }
             return 0f;
         } catch (Throwable ignored) {

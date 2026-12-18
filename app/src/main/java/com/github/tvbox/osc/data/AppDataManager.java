@@ -146,15 +146,28 @@ public class AppDataManager {
     }
 
     public static boolean backup(File path) throws IOException {
-        if (dbInstance != null && dbInstance.isOpen()) {
-            dbInstance.close();
-        }
-        File db = App.getInstance().getDatabasePath(dbPath());
-        if (db.exists()) {
-            FileUtils.copyFile(db, path);
-            return true;
-        } else {
-            return false;
+        synchronized (AppDataManager.class) {
+            if (dbInstance != null) {
+                if (dbInstance.isOpen()) {
+                    try {
+                        SupportSQLiteDatabase sdb = dbInstance.getOpenHelper().getWritableDatabase();
+                        Cursor cursor = sdb.query("PRAGMA wal_checkpoint(TRUNCATE)");
+                        if (cursor != null) {
+                            cursor.close();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    dbInstance.close();
+                }
+                dbInstance = null;
+            }
+            File db = App.getInstance().getDatabasePath(dbPath());
+            if (db.exists()) {
+                FileUtils.copyFile(db, path);
+                return true;
+            } else {
+                return false;
+            }
         }
     }
 

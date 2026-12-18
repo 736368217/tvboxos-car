@@ -21,9 +21,14 @@ public final class ExoTransferSpeedTracker implements TransferListener {
     private final long[] bucketIds = new long[BUCKET_COUNT];
     private final long[] bucketBytes = new long[BUCKET_COUNT];
     private long lastTransferMs;
+    private boolean hasTransfer;
 
     public static ExoTransferSpeedTracker get() {
         return INSTANCE;
+    }
+
+    public static long monotonicNowMs() {
+        return System.nanoTime() / 1_000_000L;
     }
 
     public ExoTransferSpeedTracker() {
@@ -35,12 +40,17 @@ public final class ExoTransferSpeedTracker implements TransferListener {
             bucketIds[i] = Long.MIN_VALUE;
             bucketBytes[i] = 0L;
         }
-        lastTransferMs = 0L;
+        lastTransferMs = Long.MIN_VALUE;
+        hasTransfer = false;
+    }
+
+    public void recordBytes(int bytes) {
+        recordBytes(bytes, monotonicNowMs());
     }
 
     public void recordBytes(int bytes, long nowMs) {
         if (bytes <= 0) return;
-        long id = nowMs / BUCKET_MS;
+        long id = Math.floorDiv(nowMs, BUCKET_MS);
         int slot = (int) (id & (BUCKET_COUNT - 1));
         synchronized (this) {
             if (bucketIds[slot] != id) {
@@ -49,21 +59,22 @@ public final class ExoTransferSpeedTracker implements TransferListener {
             } else {
                 bucketBytes[slot] += bytes;
             }
-            if (nowMs > lastTransferMs) {
+            if (!hasTransfer || nowMs > lastTransferMs) {
                 lastTransferMs = nowMs;
+                hasTransfer = true;
             }
         }
     }
 
     public long bytesPerSecond() {
-        return bytesPerSecond(System.currentTimeMillis());
+        return bytesPerSecond(monotonicNowMs());
     }
 
     public synchronized long bytesPerSecond(long nowMs) {
-        if (lastTransferMs <= 0L || nowMs - lastTransferMs >= WINDOW_MS) {
+        if (!hasTransfer || nowMs - lastTransferMs >= WINDOW_MS) {
             return 0L;
         }
-        long currentId = nowMs / BUCKET_MS;
+        long currentId = Math.floorDiv(nowMs, BUCKET_MS);
         long minId = currentId - BUCKET_COUNT + 1L;
         long sum = 0L;
         long earliestActiveId = currentId;
@@ -91,7 +102,7 @@ public final class ExoTransferSpeedTracker implements TransferListener {
     @Override
     public void onBytesTransferred(DataSource source, DataSpec dataSpec, boolean isNetwork, int bytesTransferred) {
         if (isNetwork && bytesTransferred > 0) {
-            recordBytes(bytesTransferred, System.currentTimeMillis());
+            recordBytes(bytesTransferred, monotonicNowMs());
         }
     }
 

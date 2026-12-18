@@ -76,6 +76,32 @@ public final class CabinNoiseEstimatorHostTest {
         check(highwayFloor > parkedFloor + 14.0f,
                 "agile 80-slot window tracks highway on-ramp quickly: parked=" + parkedFloor + " highway=" + highwayFloor);
 
+        // 7. 300 ms quiet-playback holdoff (15 x 20ms frames) rejects 250 ms residual speaker tail
+        // immediately after loud playback stops.
+        CabinNoiseEstimator estHoldoff = new CabinNoiseEstimator(rate);
+        // Seed baseline with quiet parked noise.
+        for (int i = 0; i < 30; i++) estHoldoff.processFrame(parked, frame, -60.0f);
+        int samplesBeforeLoud = estHoldoff.sampleCount();
+        float floorBeforeLoud = estHoldoff.noiseFloorDb();
+        // Loud playback resets holdoff counter.
+        for (int i = 0; i < 10; i++) estHoldoff.processFrame(loudMic, frame, -16.0f);
+        // 260 ms (13 x 20ms frames, > 250 ms) of loud residual speaker tail during quiet playback gap
+        // must be completely rejected by the 300 ms (15-frame) holdoff.
+        for (int i = 0; i < 13; i++) estHoldoff.processFrame(loudMic, frame, -60.0f);
+        check(estHoldoff.sampleCount() == samplesBeforeLoud,
+                "260ms residual speaker tail must not add quiet samples: before="
+                        + samplesBeforeLoud + " after=" + estHoldoff.sampleCount());
+        check(Math.abs(estHoldoff.noiseFloorDb() - floorBeforeLoud) < 0.01f,
+                "260ms residual speaker tail must not perturb noise floor: before="
+                        + floorBeforeLoud + " after=" + estHoldoff.noiseFloorDb());
+        // Remaining 2 holdoff frames (frames 14-15 = 300ms total) still rejected; frame 16+ accepted.
+        for (int i = 0; i < 2; i++) estHoldoff.processFrame(loudMic, frame, -60.0f);
+        check(estHoldoff.sampleCount() == samplesBeforeLoud,
+                "exact 300ms (15 frames) holdoff still rejects 15th frame: count=" + estHoldoff.sampleCount());
+        estHoldoff.processFrame(parked, frame, -60.0f);
+        check(estHoldoff.sampleCount() == samplesBeforeLoud + 1,
+                "frame 16 (after 300ms holdoff) resumes sampling: count=" + estHoldoff.sampleCount());
+
         System.out.printf(Locale.ROOT,
                 "CabinNoiseEstimatorHostTest PASS checks=%d roadFloor=%.2f dBFS hiBand=%.2f dBFS ramp=%.1f->%.1f%n",
                 checks, floor, estHi.noiseFloorDb(), parkedFloor, highwayFloor);

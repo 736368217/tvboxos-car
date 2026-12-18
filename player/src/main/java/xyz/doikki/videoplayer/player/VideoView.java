@@ -303,9 +303,7 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void addDisplay() {
         if (mRenderView != null) {
-            if (mRenderView instanceof GlEnhanceRenderView) {
-                ((GlEnhanceRenderView) mRenderView).detachFromPlayer();
-            }
+            detachRenderPlayer(mRenderView, mMediaPlayer);
             mPlayerContainer.removeView(mRenderView.getView());
             mRenderView.release();
         }
@@ -526,7 +524,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         if (renderView instanceof GlEnhanceRenderView) return ((GlEnhanceRenderView) renderView).tryDetachFromPlayer();
         if (renderView instanceof TextureRenderView) return ((TextureRenderView) renderView).tryDetachFromPlayer();
         try {
-            if (player != null) player.setSurface(null);
+            if (player != null) {
+                player.setDisplay(null);
+                player.setSurface(null);
+            }
             return true;
         } catch (Throwable error) {
             Log.e("CarVideo", "final output detach failed; retaining producer", error);
@@ -585,6 +586,9 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
             }
         }
         if (prepareDataSource()) {
+            if (mAudioFocusHelper != null && !isMute()) {
+                mAudioFocusHelper.requestFocus();
+            }
             mMediaPlayer.setStartPosition(mCurrentPosition);
             mMediaPlayer.prepareAsync();
             setPlayState(STATE_PREPARING);
@@ -614,8 +618,8 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     protected void startInPlaybackState() {
         // Acquire MEDIA/MOVIE AudioFocus before AudioTrack.start() so CarAudioService binds
         // the track to an active, unducked media focus context on Android Automotive.
-        if (mAudioFocusHelper != null && !isMute()) {
-            mAudioFocusHelper.requestFocus();
+        if (mAudioFocusHelper != null && !isMute() && !mAudioFocusHelper.requestFocusGranted()) {
+            return;
         }
         mMediaPlayer.start();
         setPlayState(STATE_PLAYING);
@@ -709,13 +713,53 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     }
 
     private void resumePlay(){
-        if (mAudioFocusHelper != null && !isMute()) {
-            mAudioFocusHelper.requestFocus();
+        if (mAudioFocusHelper != null && !isMute() && !mAudioFocusHelper.requestFocusGranted()) {
+            return;
         }
         onBeforeResumeStart();
         mMediaPlayer.start();
         setPlayState(STATE_PLAYING);
         mPlayerContainer.setKeepScreenOn(true);
+    }
+
+    /** Stop decoder for episode/line reuse while resetting state machine back to IDLE. */
+    public void stopForReuse() {
+        if (mMediaPlayer != null) {
+            try {
+                mMediaPlayer.stop();
+            } catch (Throwable error) {
+                Log.w("CarVideo", "stopForReuse failed", error);
+            }
+        }
+        mCurrentPosition = 0;
+        mPlayerContainer.setKeepScreenOn(false);
+        setPlayState(STATE_IDLE);
+    }
+
+    /** Forward host lifecycle pause to GL render view to stop GL thread cleanly. */
+    public void onHostPause() {
+        if (mRenderView instanceof GlEnhanceRenderView) {
+            ((GlEnhanceRenderView) mRenderView).onPause();
+        }
+    }
+
+    /** Forward host lifecycle resume to GL render view. */
+    public void onHostResume() {
+        if (mRenderView instanceof GlEnhanceRenderView) {
+            ((GlEnhanceRenderView) mRenderView).onResume();
+        }
+    }
+
+    /** True when the current render view matches the configured RenderViewFactory type. */
+    public boolean isRenderViewCompatibleWithFactory() {
+        if (mRenderView == null || mRenderViewFactory == null) return false;
+        if (mRenderViewFactory instanceof GlEnhanceRenderViewFactory) {
+            return mRenderView instanceof GlEnhanceRenderView;
+        }
+        if (mRenderViewFactory instanceof TextureRenderViewFactory) {
+            return mRenderView instanceof TextureRenderView;
+        }
+        return !(mRenderView instanceof GlEnhanceRenderView) && !(mRenderView instanceof TextureRenderView);
     }
     /**
      * 释放播放器
@@ -737,6 +781,14 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
             // Before commit the old renderer still owns the decoder output, even though
             // mRenderView already exposes the incoming View to size/rotation/resume callers.
             boolean detached = detachRenderPlayer(previous != null ? previous : renderView, player);
+            if (player != null) {
+                try {
+                    player.setSurface(null);
+                    player.setDisplay(null);
+                } catch (Throwable error) {
+                    Log.w("CarVideo", "pre-release surface detach failed", error);
+                }
+            }
             try {
                 if (player != null) player.release();
             } finally {
@@ -890,6 +942,9 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     @Override
     public void setMute(boolean isMute) {
         this.mIsMute = isMute;
+        if (!isMute && isPlaying() && mAudioFocusHelper != null) {
+            mAudioFocusHelper.requestFocus();
+        }
         applyVolume();
     }
 

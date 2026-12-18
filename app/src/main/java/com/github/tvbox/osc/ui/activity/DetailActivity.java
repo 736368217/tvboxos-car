@@ -665,6 +665,10 @@ public class DetailActivity extends BaseActivity {
 
     private List<Runnable> pauseRunnable = null;
 
+    private String currentPlaySourceKey() {
+        return TextUtils.isEmpty(sourceKey) ? firstsourceKey : sourceKey;
+    }
+
     private void jumpToPlay() {
         if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
             preFlag = vodInfo.playFlag;
@@ -675,7 +679,7 @@ public class DetailActivity extends BaseActivity {
             // 旧版历史写 firstsourceKey、播放器传 sourceKey；站点 fallback 改写 sourceKey 后
             // 两者不一致，于是历史里的 key 在当前订阅中找不到 → 来源显示「搜」，
             // 播放进度 key（含 sourceKey）也随之改变 → 已看过的片从头开始。
-            String playKey = TextUtils.isEmpty(sourceKey) ? firstsourceKey : sourceKey;
+            String playKey = currentPlaySourceKey();
             insertVod(playKey, vodInfo);
             bundle.putString("sourceKey", playKey);
 //            bundle.putSerializable("VodInfo", vodInfo);
@@ -1023,7 +1027,7 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
-                        if (showPreview) {
+                        if (showPreview || fullWindows) {
                             jumpToPlay();
                             setFullPreview(fullWindows);
                         }
@@ -1579,12 +1583,12 @@ public class DetailActivity extends BaseActivity {
                     vodInfo.playIndex = index;
                     routeSwitchSeries = seriesAdapter.getData().get(index);
                     //保存历史
-                    insertVod(firstsourceKey, vodInfo);
+                    insertVod(currentPlaySourceKey(), vodInfo);
                     isFirstLoad = false;
                 } else if (event.obj instanceof JSONObject) {
                     vodInfo.playerCfg = event.obj.toString();
                     //保存历史
-                    insertVod(firstsourceKey, vodInfo);
+                    insertVod(currentPlaySourceKey(), vodInfo);
                 } else if (event.obj instanceof String) {
                     String url = event.obj.toString();
                     //设置更新播放地址
@@ -1803,7 +1807,7 @@ public class DetailActivity extends BaseActivity {
             mGridView.setSelection(newIndex);
         }
 
-        insertVod(firstsourceKey, vodInfo);
+        insertVod(currentPlaySourceKey(), vodInfo);
         isFirstLoad = false;
     }
 
@@ -1958,7 +1962,6 @@ public class DetailActivity extends BaseActivity {
     protected void onDestroy() {
         // 系统回收/配置重建不 clear()，保留 r78 保活会话；用户主动退出由 clearAfterUserExit() 调用。
         resetDetailFallback();
-        super.onDestroy();
         try {
             if (searchExecutorService != null) {
                 searchExecutorService.shutdownNow();
@@ -1972,6 +1975,7 @@ public class DetailActivity extends BaseActivity {
         OkGo.getInstance().cancelTag("quick_search");
         releasePlayFragment();
         EventBus.getDefault().unregister(this);
+        super.onDestroy();
     }
 
     @Override
@@ -2061,6 +2065,10 @@ public class DetailActivity extends BaseActivity {
 
     void exitFullPreview() {
         boolean needRefreshSeries = previewOrientationChanged;
+        if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            needRefreshSeries = true;
+        }
         setFullPreview(false);
         previewOrientationChanged = false;
         if (needRefreshSeries) {
@@ -2178,7 +2186,7 @@ public class DetailActivity extends BaseActivity {
     }
 
     void releasePlayFragment() {
-        if (playFragment == null) return;
+        if (playFragment == null || getSupportFragmentManager().isDestroyed()) return;
         getSupportFragmentManager().beginTransaction().remove(playFragment).commitNowAllowingStateLoss();
         playFragment = null;
     }

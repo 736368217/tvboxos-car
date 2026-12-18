@@ -249,11 +249,24 @@ public final class CoverStore {
     }
 
     private static void copy(File target, File source) throws java.io.IOException {
-        try (InputStream in = new java.io.FileInputStream(source);
-             FileOutputStream out = new FileOutputStream(target)) {
-            byte[] buffer = new byte[32 * 1024];
-            int read;
-            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+        File temp = new File(target.getAbsolutePath() + ".part");
+        boolean renamed = false;
+        try {
+            try (InputStream in = new java.io.FileInputStream(source);
+                 FileOutputStream out = new FileOutputStream(temp)) {
+                byte[] buffer = new byte[32 * 1024];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+                out.flush();
+            }
+            if (temp.renameTo(target) || (target.exists() && target.delete() && temp.renameTo(target))) {
+                renamed = true;
+            } else {
+                throw new java.io.IOException("无法重命名封面副本: " + target.getName());
+            }
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            if (!renamed && temp.exists()) temp.delete();
         }
     }
 

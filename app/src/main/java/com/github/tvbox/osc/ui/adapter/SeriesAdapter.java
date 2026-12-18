@@ -1,6 +1,8 @@
 package com.github.tvbox.osc.ui.adapter;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.view.View;
@@ -26,8 +28,19 @@ public class SeriesAdapter extends BaseQuickAdapter<VodInfo.VodSeries, BaseViewH
         this.mGridLayoutManager = gridLayoutManager;
     }
 
+    private static Activity findActivity(Context context) {
+        while (context instanceof ContextWrapper) {
+            if (context instanceof Activity) {
+                return (Activity) context;
+            }
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        return null;
+    }
+
     @Override
     protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
+        helper.itemView.setNextFocusUpId(View.NO_ID);
         TextView tvSeries = helper.getView(R.id.tvSeries);
         helper.itemView.setSelected(item.selected);
         tvSeries.setTextColor(Color.WHITE);
@@ -38,7 +51,8 @@ public class SeriesAdapter extends BaseQuickAdapter<VodInfo.VodSeries, BaseViewH
             helper.itemView.setNextFocusUpId(R.id.mGridViewFlag);
         }
 
-        View mSeriesGroupTv = ((Activity) helper.itemView.getContext()).findViewById(R.id.mSeriesGroupTv);
+        Activity activity = findActivity(helper.itemView.getContext());
+        View mSeriesGroupTv = activity != null ? activity.findViewById(R.id.mSeriesGroupTv) : null;
         if (getData().size()>1 && mSeriesGroupTv != null && mSeriesGroupTv.getVisibility() == View.VISIBLE) {
             int spanCount = mGridLayoutManager.getSpanCount();
             int position = helper.getLayoutPosition();
@@ -53,7 +67,7 @@ public class SeriesAdapter extends BaseQuickAdapter<VodInfo.VodSeries, BaseViewH
 //                helper.itemView.setNextFocusDownId(R.id.tvPlay);
 //            }
         }
-        View mGridViewQuality = ((Activity) helper.itemView.getContext()).findViewById(R.id.mGridViewQuality);
+        View mGridViewQuality = activity != null ? activity.findViewById(R.id.mGridViewQuality) : null;
         if (mGridViewQuality != null && mGridViewQuality.getVisibility() == View.VISIBLE && helper.getLayoutPosition() < mGridLayoutManager.getSpanCount()) {
             helper.itemView.setNextFocusUpId(R.id.mGridViewQuality);
         }

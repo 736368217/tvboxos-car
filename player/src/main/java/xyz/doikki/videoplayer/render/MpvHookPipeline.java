@@ -163,13 +163,19 @@ public final class MpvHookPipeline {
 
     private boolean ensureFinal(int width, int height) {
         if (finalFbo != 0 && finalW == width && finalH == height) return true;
-        if (finalFbo != 0) {
-            int[] f = {finalFbo};
-            int[] t = {finalTexture};
-            GLES20.glDeleteFramebuffers(1, f, 0);
-            GLES20.glDeleteTextures(1, t, 0);
+        if (finalFbo != 0 || finalTexture != 0) {
+            if (finalFbo != 0) {
+                int[] f = {finalFbo};
+                GLES20.glDeleteFramebuffers(1, f, 0);
+            }
+            if (finalTexture != 0) {
+                int[] t = {finalTexture};
+                GLES20.glDeleteTextures(1, t, 0);
+            }
             finalFbo = 0;
             finalTexture = 0;
+            finalW = 0;
+            finalH = 0;
         }
         int[] t = new int[1];
         int[] f = new int[1];
@@ -179,7 +185,20 @@ public final class MpvHookPipeline {
         finalFbo = f[0];
         finalW = width;
         finalH = height;
-        return allocateRaw(finalTexture, finalFbo, width, height);
+        if (!allocateRaw(finalTexture, finalFbo, width, height)) {
+            if (finalFbo != 0) {
+                GLES20.glDeleteFramebuffers(1, new int[]{finalFbo}, 0);
+            }
+            if (finalTexture != 0) {
+                GLES20.glDeleteTextures(1, new int[]{finalTexture}, 0);
+            }
+            finalFbo = 0;
+            finalTexture = 0;
+            finalW = 0;
+            finalH = 0;
+            return false;
+        }
+        return true;
     }
 
     private boolean allocate(Target target, int width, int height) {

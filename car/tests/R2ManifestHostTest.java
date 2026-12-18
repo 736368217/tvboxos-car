@@ -79,6 +79,24 @@ public final class R2ManifestHostTest {
         eq("https://dl.736.de5.net/p/a.apk",
                 R2Manifest.resolveApk("https://dl.736.de5.net", "p/a.apk"), "base without slash");
 
+        // 10) r118: Unicode hex escape decoding & malformed escape fallback
+        R2Manifest unicodeManifest = R2Manifest.parse(
+                "{\"version\":\"3.1.0\\u002dcar.7-r118\",\"apk\":\"p/a.apk\","
+                        + "\"notes\":\"\\u4fee\\u590d\\u97f3\\u9891\\u0020v1\\n\\uZZZZ\"}",
+                BASE);
+        eq("3.1.0-car.7-r118", unicodeManifest.version, "unicode escape in version decoded");
+        eq("修复音频 v1\nuZZZZ", unicodeManifest.notes, "unicode escape in notes decoded + malformed fallback");
+
+        // 11) r118: '@' userinfo rejection in isAllowedDownloadUrl()
+        check(!R2Manifest.isAllowedDownloadUrl("https://user@dl.736.de5.net/p/a.apk"),
+                "userinfo before allowed host rejected");
+        check(!R2Manifest.isAllowedDownloadUrl("https://user:pass@dl.736.de5.net:443/p/a.apk"),
+                "user:pass before allowed host:port rejected");
+        check(!R2Manifest.isAllowedDownloadUrl("https://dl.736.de5.net@evil.com/p/a.apk"),
+                "allowed host as userinfo rejected");
+        checkThrows("{\"version\":\"1.0\",\"apk\":\"https://attacker@dl.736.de5.net/p/a.apk\"}",
+                "manifest parse rejects userinfo URL");
+
         if (failures.isEmpty()) {
             System.out.println("R2ManifestHostTest PASS (" + checks + " checks)");
         } else {

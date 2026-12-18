@@ -63,6 +63,11 @@ public final class GitHubCdnInterceptor implements Interceptor {
         for (String name : request.headers().names()) if (GitHubCdn.sensitiveHeader(name)) return false;
         return true;
     }
+    /** Tag class allowing streaming APK downloads to preserve caller readTimeout on mirror hops. */
+    public static final class StreamingRequest {
+        public static final StreamingRequest INSTANCE = new StreamingRequest();
+        private StreamingRequest() {}
+    }
     private static final class Route {
         final String nodeHost;
         Route(String host) { nodeHost = host; }
@@ -92,12 +97,18 @@ public final class GitHubCdnInterceptor implements Interceptor {
             if (mirror) request = request.newBuilder().header("Cache-Control", "no-cache").build();
             Response response = null;
             try {
-                // Mirrors get a short budget because a dead node must not stall playback; the direct
-                // attempt only bounds CONNECT (a blocked host fails fast, downloads keep full read timeout).
-                Chain transport = mirror
-                        ? chain.withConnectTimeout(bound(chain.connectTimeoutMillis(), CONNECT_MS), TimeUnit.MILLISECONDS)
-                                .withReadTimeout(bound(chain.readTimeoutMillis(), READ_MS), TimeUnit.MILLISECONDS)
-                        : chain.withConnectTimeout(bound(chain.connectTimeoutMillis(), DIRECT_CONNECT_MS), TimeUnit.MILLISECONDS);
+                // Mirrors get a short budget because a dead node must not stall playback; streaming APK
+                // downloads opt in via StreamingRequest tag to keep the caller's readTimeout on mirror hops.
+                boolean streaming = original.tag(StreamingRequest.class) != null;
+                Chain transport;
+                if (mirror) {
+                    transport = chain.withConnectTimeout(bound(chain.connectTimeoutMillis(), CONNECT_MS), TimeUnit.MILLISECONDS);
+                    if (!streaming) {
+                        transport = transport.withReadTimeout(bound(chain.readTimeoutMillis(), READ_MS), TimeUnit.MILLISECONDS);
+                    }
+                } else {
+                    transport = chain.withConnectTimeout(bound(chain.connectTimeoutMillis(), DIRECT_CONNECT_MS), TimeUnit.MILLISECONDS);
+                }
                 response = transport.proceed(request);
                 if (mirror) {
                     String redirect = response.header("Location");

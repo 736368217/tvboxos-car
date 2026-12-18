@@ -121,8 +121,7 @@ public final class R2Manifest {
             }
         }
         String authority = rest.substring(0, slice);
-        int at = authority.lastIndexOf('@');
-        if (at >= 0) authority = authority.substring(at + 1);
+        if (authority.indexOf('@') >= 0) return false;
         int colon = authority.lastIndexOf(':');
         if (colon >= 0) {
             String port = authority.substring(colon + 1);
@@ -165,6 +164,19 @@ public final class R2Manifest {
                 case '"': out.append('"'); break;
                 case '\\': out.append('\\'); break;
                 case '/': out.append('/'); break;
+                case 'u':
+                    if (i + 4 < value.length()) {
+                        String hex = value.substring(i + 1, i + 5);
+                        try {
+                            out.append((char) Integer.parseInt(hex, 16));
+                            i += 4;
+                            break;
+                        } catch (NumberFormatException ignored) {
+                            // fall through to literal
+                        }
+                    }
+                    out.append('u');
+                    break;
                 default: out.append(next); break;
             }
         }

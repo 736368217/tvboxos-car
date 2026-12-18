@@ -247,6 +247,7 @@ public class PlayFragment extends BaseLazyFragment {
         mBtnErrChangeSource = findViewById(R.id.play_err_change_source);
         if (mBtnErrRetry != null) {
             mBtnErrRetry.setOnClickListener(v -> {
+                com.github.tvbox.osc.util.FastClickCheckUtil.check(v);
                 hideTip();
                 autoRetryCount = 0;
                 hasAutoSwitchedPlayer = false;
@@ -256,6 +257,7 @@ public class PlayFragment extends BaseLazyFragment {
         }
         if (mBtnErrNextLine != null) {
             mBtnErrNextLine.setOnClickListener(v -> {
+                com.github.tvbox.osc.util.FastClickCheckUtil.check(v);
                 hideTip();
                 if (!switchToNextLineManual()) {
                     Toast.makeText(mContext, "没有更多可用线路", Toast.LENGTH_SHORT).show();
@@ -264,6 +266,7 @@ public class PlayFragment extends BaseLazyFragment {
         }
         if (mBtnErrChangeSource != null) {
             mBtnErrChangeSource.setOnClickListener(v -> {
+                com.github.tvbox.osc.util.FastClickCheckUtil.check(v);
                 Activity activity = getActivity();
                 if (activity instanceof DetailActivity) {
                     hideTip();
@@ -277,7 +280,7 @@ public class PlayFragment extends BaseLazyFragment {
         View.OnTouchListener passThroughTouch = new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
-                return mController != null && mController.onTouchEvent(event);
+                return mController != null && mController.onTouch(mController, event);
             }
         };
         mPlayLoadTip.setOnTouchListener(passThroughTouch);
@@ -423,7 +426,9 @@ public class PlayFragment extends BaseLazyFragment {
                         stopParse();
                         initParseLoadFound();
                         if(mVideoView!=null) mVideoView.release();
-                        goPlayUrl(webPlayUrl,webHeaderMap);
+                        String targetUrl = (isM3u8ProxyUrl(webPlayUrl) && !TextUtils.isEmpty(m3u8SourceUrl))
+                                ? m3u8SourceUrl : webPlayUrl;
+                        goPlayUrl(targetUrl,webHeaderMap);
                     }else {
                         play(false);
                     }
@@ -688,9 +693,10 @@ public class PlayFragment extends BaseLazyFragment {
                     long progress = mediaPlayer.getCurrentPosition();//保存当前进度，ijk 切换轨道 会有快进几秒
                     if (mediaPlayer instanceof IjkMediaPlayer)((IjkMediaPlayer)mediaPlayer).setTrack(value.trackId,progressKey);
                     if (mediaPlayer instanceof ExoPlayer)((ExoPlayer)mediaPlayer).setTrack(value,progressKey);
-                    new Handler().postDelayed(new Runnable() {
+                    mHandler.postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (mVideoView == null || mVideoView.getMediaPlayer() != mediaPlayer) return;
                             if(mediaPlayer instanceof IjkMediaPlayer)mediaPlayer.seekTo(progress);
                             mediaPlayer.start();
                         }
@@ -748,9 +754,10 @@ public class PlayFragment extends BaseLazyFragment {
                     } else if (mediaPlayer instanceof ExoPlayer) {
                         ((ExoPlayer) mediaPlayer).setTrack(value, "");
                     }
-                    new Handler().postDelayed(new Runnable() {
+                    mHandler.postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (mVideoView == null || mVideoView.getMediaPlayer() != mediaPlayer) return;
                             mediaPlayer.seekTo(progress);
                             mediaPlayer.start();
                         }
@@ -809,9 +816,10 @@ public class PlayFragment extends BaseLazyFragment {
                         mController.mSubtitleView.clearSubtitleCache();
                         mController.mSubtitleView.isInternal = true;
                         ((IjkMediaPlayer) mediaPlayer).setTrack(value.trackId);
-                        new Handler().postDelayed(new Runnable() {
+                        mHandler.postDelayed(new Runnable() {
                             @Override
                             public void run() {
+                                if (mVideoView == null || mVideoView.getMediaPlayer() != mediaPlayer) return;
                                 mediaPlayer.seekTo(progress);
                                 mediaPlayer.start();
                             }
@@ -980,6 +988,14 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            final String rawUrl = url;
+            mHandler.post(() -> {
+                if (!isAdded()) return;
+                playUrl(rawUrl, headers);
+            });
+            return;
+        }
         startSwitchLinePlayTimeout();
         url = attachProxySiteKey(url);
         if(!url.startsWith("data:application"))EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, url));//更新播放地址
@@ -1044,7 +1060,8 @@ public class PlayFragment extends BaseLazyFragment {
                             PlayerHelper.updateCfg(mVideoView, mVodPlayerCfg);
                         }
                         mController.hidePauseRoot();
-                        boolean reusePlayer = !forceExoPlayer && mVideoView.getMediaPlayer() != null;
+                        boolean reusePlayer = !forceExoPlayer && mVideoView.getMediaPlayer() != null
+                                && mVideoView.isRenderViewCompatibleWithFactory();
                         if (!reusePlayer) hideTip();
                         if (!reusePlayer && mVideoView.getMediaPlayer() != null) {
                             mVideoView.release();
@@ -1368,7 +1385,8 @@ public class PlayFragment extends BaseLazyFragment {
         // sourceKey 只作为「优先命中」的依据。
         boolean snapshotForSameVod = com.github.tvbox.osc.cache.PlaybackSnapshot.has(getContext())
                 && mVodInfo != null
-                && TextUtils.equals(mVodInfo.id, com.github.tvbox.osc.cache.PlaybackSnapshot.vodId(getContext()));
+                && TextUtils.equals(mVodInfo.id, com.github.tvbox.osc.cache.PlaybackSnapshot.vodId(getContext()))
+                && mVodInfo.playIndex == com.github.tvbox.osc.cache.PlaybackSnapshot.playIndex(getContext());
         boolean sameSource = snapshotForSameVod
                 && TextUtils.equals(sourceKey, com.github.tvbox.osc.cache.PlaybackSnapshot.sourceKey(getContext()));
         long resumePosition = snapshotForSameVod
@@ -1565,6 +1583,9 @@ public class PlayFragment extends BaseLazyFragment {
         // r85：页面切走必须真正停住播放（含纯音频片源）。
         // 旧版对「只有音轨」的内容故意不暂停，结果切到别的页面后声音还在放，
         // 用户听到的就是「切屏了还在播」。暂停后保留进度，回来时接着放。
+        if (mVideoView != null) {
+            mVideoView.onHostPause();
+        }
         if (mVideoView != null && !exitingPreview) {
             pausedByLifecycle = mVideoView.isPlaying();
             mVideoView.markPendingAudioTrackRefresh();
@@ -1583,6 +1604,7 @@ public class PlayFragment extends BaseLazyFragment {
         com.github.tvbox.osc.cache.PlaybackSession.foreground(getContext());
         com.github.tvbox.osc.diag.DiagLog.event("playback_foreground");
         if (mVideoView == null) return;
+        mVideoView.onHostResume();
         // r85：只有「本次是生命周期暂停」才续播。
         // 旧版无条件 resume()，用户手动暂停后切屏回来会被自动续上；
         // 而 pause 之后立刻 resume 还会让播放器重新走一次起播（表现为「延迟一下再突然出声」）。
@@ -1607,12 +1629,16 @@ public class PlayFragment extends BaseLazyFragment {
             // r85：隐藏同样要真正停住，并记住「这次是我暂停的」，回来才续播。
             if (mVideoView != null) {
                 pausedByLifecycle = mVideoView.isPlaying();
+                mVideoView.markPendingAudioTrackRefresh();
                 mVideoView.pause();
             }
         } else if (pausedByLifecycle) {
             // 只有因隐藏而暂停的才续播；用户自己暂停的、或从未播放的都不动。
             pausedByLifecycle = false;
-            if (mVideoView != null) mVideoView.resume();
+            if (mVideoView != null) {
+                mVideoView.markPendingAudioTrackRefresh();
+                mVideoView.resume();
+            }
         }
         super.onHiddenChanged(hidden);
     }
@@ -1664,6 +1690,7 @@ public class PlayFragment extends BaseLazyFragment {
         }
         stopLoadWebView(true);
         stopParse();
+        mHandler.removeCallbacksAndMessages(null);
         mController.stopOther();
     }
 
@@ -2158,10 +2185,7 @@ public class PlayFragment extends BaseLazyFragment {
                 if (previousPosition > 0 && !TextUtils.isEmpty(progressKey)) {
                     CacheManager.save(MD5.string2MD5(progressKey), previousPosition);
                 }
-                AbstractPlayer mediaPlayer = mVideoView.getMediaPlayer();
-                if (mediaPlayer != null) {
-                    mediaPlayer.stop();
-                }
+                mVideoView.stopForReuse();
             } else {
                 mVideoView.release();
             }
@@ -2255,7 +2279,13 @@ public class PlayFragment extends BaseLazyFragment {
         parseFlag = flag;
         webUrl = url;
         ParseBean parseBean = null;
-        mController.showParse(useParse);
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            mController.showParse(useParse);
+        } else {
+            mHandler.post(() -> {
+                if (mController != null) mController.showParse(useParse);
+            });
+        }
         if (useParse) {
             parseBean = ApiConfig.get().getDefaultParse();
         } else {
@@ -2676,7 +2706,8 @@ public class PlayFragment extends BaseLazyFragment {
             }
         }
         String finalExtendName = extendName;
-        parseThreadPool.execute(new Runnable() {
+        final ExecutorService currentPool = parseThreadPool;
+        currentPool.execute(new Runnable() {
             @Override
             public void run() {
                 if(isSuper){
@@ -2696,19 +2727,20 @@ public class PlayFragment extends BaseLazyFragment {
                                 @Override
                                 public void run() {
                                     String mixParseUrl = DefaultConfig.checkReplaceProxy(rs.optString("url", ""));
-                                    stopParse();
                                     mHandler.removeMessages(MSG_PARSE_TIMEOUT);
                                     mHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, 20 * 1000);
                                     loadWebView(mixParseUrl);
                                 }
                             });
-                            parseThreadPool.execute(new Runnable() {
-                                @Override
-                                public void run() {
-                                    JSONObject res = SuperParse.doJsonJx(webUrl);
-                                    rsJsonJX(res, true);
-                                }
-                            });
+                            if (!currentPool.isShutdown()) {
+                                currentPool.execute(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        JSONObject res = SuperParse.doJsonJx(webUrl);
+                                        rsJsonJX(res, true);
+                                    }
+                                });
+                            }
                         } else {
                             rsJsonJX(rs,false);
                         }
@@ -2896,6 +2928,9 @@ public class PlayFragment extends BaseLazyFragment {
                     mXwalkWebView.stopLoading();
                     mXwalkWebView.loadUrl("about:blank");
                     if (destroy) {
+                        if (mXwalkWebView.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) mXwalkWebView.getParent()).removeView(mXwalkWebView);
+                        }
                         mXwalkWebView.clearCache(true);
                         mXwalkWebView.removeAllViews();
                         mXwalkWebView.onDestroy();
@@ -2906,6 +2941,9 @@ public class PlayFragment extends BaseLazyFragment {
                     mSysWebView.stopLoading();
                     mSysWebView.loadUrl("about:blank");
                     if (destroy) {
+                        if (mSysWebView.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) mSysWebView.getParent()).removeView(mSysWebView);
+                        }
                         mSysWebView.clearCache(true);
                         mSysWebView.removeAllViews();
                         mSysWebView.destroy();

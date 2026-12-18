@@ -79,13 +79,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private int mSynthFbo, mSynthTexture;
     private int mMemcProgram;
     private int mMemcPos, mMemcTex, mMemcF0, mMemcF1, mMemcF2, mMemcF3, mMemcAlpha, mMemcTier, mMemcTexel;
-    private final int[] mSrPrograms = new int[4];
-    private final int[] mSrPos = new int[4];
-    private final int[] mSrTex = new int[4];
-    private final int[] mSrTexCoordAttr = new int[4];
-    private final int[] mSrTexel = new int[4];
-    private final int[] mSrViewport = new int[4];
-    private final int[] mSrSharpness = new int[4];
     private final VideoPostProcessPolicy mTiming = new VideoPostProcessPolicy();
     private final Object mProducerLock = new Object();
     private final ArrayList<ProducerSurface> mProducers = new ArrayList<>();
@@ -658,26 +651,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             GLES20.glUniform1i(mMemcF2, 2);
             GLES20.glUniform1i(mMemcF3, 3);
         }
-        String[] srSources = {
-                VideoTierShaders.SR_PASSTHROUGH_FRAGMENT,
-                VideoTierShaders.SR_SGSR_FRAGMENT,
-                VideoTierShaders.SR_FSR_FRAGMENT,
-                VideoTierShaders.SR_ANIME_FRAGMENT
-        };
-        boolean srOk = true;
-        for (int i = 0; i < srSources.length; i++) {
-            mSrPrograms[i] = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, srSources[i]);
-            if (mSrPrograms[i] == 0) { srOk = false; continue; }
-            mSrPos[i] = GLES20.glGetAttribLocation(mSrPrograms[i], "aPosition");
-            mSrTexCoordAttr[i] = GLES20.glGetAttribLocation(mSrPrograms[i], "aTexCoord");
-            mSrTex[i] = GLES20.glGetUniformLocation(mSrPrograms[i], "uTexture");
-            mSrTexel[i] = GLES20.glGetUniformLocation(mSrPrograms[i], "uTexel");
-            mSrViewport[i] = GLES20.glGetUniformLocation(mSrPrograms[i], "uViewportInfo");
-            mSrSharpness[i] = GLES20.glGetUniformLocation(mSrPrograms[i], "uSharpness");
-            GLES20.glUseProgram(mSrPrograms[i]);
-            GLES20.glUniform1i(mSrTex[i], 0);
-        }
-        mTierPipelineOk = mMemcProgram != 0 && srOk;
+        mTierPipelineOk = mMemcProgram != 0;
         if (!mTierPipelineOk) {
             Log.w(TAG, "TIER_PIPELINE_UNAVAILABLE new tier shaders failed; fallback to baseline program");
         }
@@ -775,16 +749,18 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             if (!mHasFrame) return;
             boolean postProcessRequested = configuration.superResolution || configuration.interpolation;
-            boolean postProcess = isRuntimePostProcessAvailable() && postProcessRequested;
+            boolean hasVideoSize = mVideoWidth > 0 && mVideoHeight > 0;
+            boolean postProcess = isRuntimePostProcessAvailable() && postProcessRequested && hasVideoSize;
             mRuntimeColourActive = configuration.preset.id != VideoEnhancePreset.ORIGINAL;
             mRuntimeInterpolationActive = false;
             boolean srAppliedNow = false;
             boolean memcAppliedNow = false;
-            String srReason = postProcess ? "pending" : "postProcessOff:" + mPostProcessFailure;
+            String srReason = postProcess ? "pending"
+                    : (!hasVideoSize && postProcessRequested ? "awaitingVideoSize" : "postProcessOff:" + mPostProcessFailure);
             int sw = 0, sh = 0;
             if (postProcess) {
-                sw = mVideoWidth > 0 ? mVideoWidth : width;
-                sh = mVideoHeight > 0 ? mVideoHeight : height;
+                sw = mVideoWidth;
+                sh = mVideoHeight;
                 boolean resized = mFboWidth != sw || mFboHeight != sh;
                 postProcess = ensureFrameBuffers(sw, sh);
                 if (postProcess) {
@@ -1020,24 +996,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         unbindFrameTextures(2);
     }
 
-    /** 按档位把源纹理放大上屏（0=直通，1=SGSR，2=FSR，3=Anime）。 */
-    private void drawSr(int width, int height, int tier, int srcTexture,
-                        int srcW, int srcH, VideoEnhancePreset preset) {
-        int t = VideoEnhanceTiers.clampSr(tier);
-        int program = mSrPrograms[t] != 0 ? mSrPrograms[t] : mSrPrograms[0];
-        int idx = program == mSrPrograms[t] ? t : 0;
-        if (program == 0) return;
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        GLES20.glViewport(0, 0, width, height);
-        GLES20.glUseProgram(program);
-        bindFrameTexture(0, srcTexture);
-        GLES20.glUniform4f(mSrViewport[idx], 1f / srcW, 1f / srcH, srcW, srcH);
-        GLES20.glUniform2f(mSrTexel[idx], 1f / srcW, 1f / srcH);
-        GLES20.glUniform1f(mSrSharpness[idx], preset.sgsrSharpness);
-        drawQuad(mSrPos[idx], mSrTexCoordAttr[idx]);
-        unbindFrameTextures(1);
-    }
-
     private void bindFrameTexture(int unit, int texture) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
@@ -1115,19 +1073,26 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mFlowTexture = t[0];
         mFlowFbo = f[0];
         boolean ok = createTarget(mFlowTexture, mFlowFbo, FLOW_W, FLOW_H);
-        if (ok) Log.i(TAG, "vram_alloc flow " + FLOW_W + "x" + FLOW_H + " = " + (FLOW_W * FLOW_H * 4 / 1048576f) + " MB");
-        return ok;
+        if (!ok) {
+            if (mFlowFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mFlowFbo}, 0);
+            if (mFlowTexture != 0) GLES20.glDeleteTextures(1, new int[]{mFlowTexture}, 0);
+            mFlowFbo = 0;
+            mFlowTexture = 0;
+            return false;
+        }
+        Log.i(TAG, "vram_alloc flow " + FLOW_W + "x" + FLOW_H + " = " + (FLOW_W * FLOW_H * 4 / 1048576f) + " MB");
+        return true;
     }
 
     private boolean ensureDstTarget(int w, int h) {
         if (mDstFbo != 0 && mDstW == w && mDstH == h) return true;
-        if (mDstFbo != 0) {
-            int[] f = {mDstFbo};
-            int[] t = {mDstTexture};
-            GLES20.glDeleteFramebuffers(1, f, 0);
-            GLES20.glDeleteTextures(1, t, 0);
+        if (mDstFbo != 0 || mDstTexture != 0) {
+            if (mDstFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mDstFbo}, 0);
+            if (mDstTexture != 0) GLES20.glDeleteTextures(1, new int[]{mDstTexture}, 0);
             mDstFbo = 0;
             mDstTexture = 0;
+            mDstW = 0;
+            mDstH = 0;
         }
         int[] t = new int[1], f = new int[1];
         GLES20.glGenTextures(1, t, 0);
@@ -1137,8 +1102,17 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mDstW = w;
         mDstH = h;
         boolean ok = createTarget(mDstTexture, mDstFbo, w, h);
-        if (ok) Log.i(TAG, "vram_alloc sr_dst " + w + "x" + h + " = " + (w * h * 4 / 1048576f) + " MB");
-        return ok;
+        if (!ok) {
+            if (mDstFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mDstFbo}, 0);
+            if (mDstTexture != 0) GLES20.glDeleteTextures(1, new int[]{mDstTexture}, 0);
+            mDstFbo = 0;
+            mDstTexture = 0;
+            mDstW = 0;
+            mDstH = 0;
+            return false;
+        }
+        Log.i(TAG, "vram_alloc sr_dst " + w + "x" + h + " = " + (w * h * 4 / 1048576f) + " MB");
+        return true;
     }
 
     private void bindUniformTexture(int program, String name, int unit, int texture) {
@@ -1273,13 +1247,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     /** 源分辨率的亮度平面，供 mpv LUMA hook 模型使用。 */
     private boolean ensureSrcLuma(int w, int h) {
         if (mSrcLumaFbo != 0 && mSrcLumaW == w && mSrcLumaH == h) return true;
-        if (mSrcLumaFbo != 0) {
-            int[] f = {mSrcLumaFbo};
-            int[] t = {mSrcLumaTexture};
-            GLES20.glDeleteFramebuffers(1, f, 0);
-            GLES20.glDeleteTextures(1, t, 0);
+        if (mSrcLumaFbo != 0 || mSrcLumaTexture != 0) {
+            if (mSrcLumaFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mSrcLumaFbo}, 0);
+            if (mSrcLumaTexture != 0) GLES20.glDeleteTextures(1, new int[]{mSrcLumaTexture}, 0);
             mSrcLumaFbo = 0;
             mSrcLumaTexture = 0;
+            mSrcLumaW = 0;
+            mSrcLumaH = 0;
         }
         int[] t = new int[1];
         int[] f = new int[1];
@@ -1290,8 +1264,17 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mSrcLumaW = w;
         mSrcLumaH = h;
         boolean ok = createTarget(mSrcLumaTexture, mSrcLumaFbo, w, h);
-        if (ok) Log.i(TAG, "vram_alloc src_luma " + w + "x" + h + " = " + (w * h * 4 / 1048576f) + " MB");
-        return ok;
+        if (!ok) {
+            if (mSrcLumaFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mSrcLumaFbo}, 0);
+            if (mSrcLumaTexture != 0) GLES20.glDeleteTextures(1, new int[]{mSrcLumaTexture}, 0);
+            mSrcLumaFbo = 0;
+            mSrcLumaTexture = 0;
+            mSrcLumaW = 0;
+            mSrcLumaH = 0;
+            return false;
+        }
+        Log.i(TAG, "vram_alloc src_luma " + w + "x" + h + " = " + (w * h * 4 / 1048576f) + " MB");
+        return true;
     }
 
     private boolean ensureAnimePipeline() {
@@ -1436,9 +1419,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mColourProgram!=0) GLES20.glDeleteProgram(mColourProgram);
         if (mOutputProgram!=0) GLES20.glDeleteProgram(mOutputProgram);
         if (mMemcProgram!=0) GLES20.glDeleteProgram(mMemcProgram);
-        for (int i = 0; i < mSrPrograms.length; i++) {
-            if (mSrPrograms[i] != 0) { GLES20.glDeleteProgram(mSrPrograms[i]); mSrPrograms[i] = 0; }
-        }
         if (mCubicProgram != 0) { GLES20.glDeleteProgram(mCubicProgram); mCubicProgram = 0; }
         if (mFlowEstProgram != 0) { GLES20.glDeleteProgram(mFlowEstProgram); mFlowEstProgram = 0; }
         if (mFlowWarpProgram != 0) { GLES20.glDeleteProgram(mFlowWarpProgram); mFlowWarpProgram = 0; }
@@ -1466,7 +1446,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mColourProgram = mOutputProgram = mMemcProgram = 0;
         mCubicProgram = mFlowEstProgram = mFlowWarpProgram = mEasuProgram = mRcasProgram = 0;
         mAnimeCompositeProgram = mAnimeLumaProgram = 0;
-        Arrays.fill(mSrPrograms, 0);
         Arrays.fill(mFbos, 0);
         Arrays.fill(mFrameTextures, 0);
         mSynthFbo = mSynthTexture = 0;

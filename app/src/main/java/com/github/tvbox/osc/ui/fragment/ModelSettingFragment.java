@@ -102,6 +102,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvHomeDefaultShow;
     private ApiDialog apiDialog;
     private boolean selectLocalLive;
+    private final Handler mainHandler = new Handler(android.os.Looper.getMainLooper());
 
     public static ModelSettingFragment newInstance() {
         return new ModelSettingFragment().setArguments();
@@ -156,7 +157,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvApi.setText(Hawk.get(HawkConfig.API_URL, ""));
         refreshApiLineText();
 
-        tvDns.setText(OkGoHelper.dnsHttpsList.get(Hawk.get(HawkConfig.DOH_URL, 0)));
+        if (OkGoHelper.dnsHttpsList != null && !OkGoHelper.dnsHttpsList.isEmpty()) {
+            tvDns.setText(OkGoHelper.dnsHttpsList.get(clampDohIndex(Hawk.get(HawkConfig.DOH_URL, 0))));
+        }
         tvHomeRec.setText(getHomeRecName(Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC)));
         tvHistoryNum.setText(HistoryHelper.getHistoryNumName(Hawk.get(HawkConfig.HISTORY_NUM, 0)));
         setToggleValue(tvHistoryMerge, Hawk.get(HawkConfig.HISTORY_MERGE, false), "开启", "关闭");
@@ -239,7 +242,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     OkGo.<File>get(ApiConfig.get().wallpaper).execute(new FileCallback(requireActivity().getFilesDir().getAbsolutePath(), "wp") {
                         @Override
                         public void onSuccess(Response<File> response) {
-                            ((BaseActivity) requireActivity()).changeWallpaper(true);
+                            if (!isAdded() || getActivity() == null) return;
+                            ((BaseActivity) getActivity()).changeWallpaper(true);
                         }
 
                         @Override
@@ -306,15 +310,17 @@ public class ModelSettingFragment extends BaseLazyFragment {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                int dohUrl = Hawk.get(HawkConfig.DOH_URL, 0);
+                if (OkGoHelper.dnsHttpsList == null || OkGoHelper.dnsHttpsList.isEmpty()) return;
+                int dohUrl = clampDohIndex(Hawk.get(HawkConfig.DOH_URL, 0));
 
                 SelectDialog<String> dialog = new SelectDialog<>(mActivity);
                 dialog.setTip("请选择安全DNS");
                 dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
                     @Override
                     public void click(String value, int pos) {
-                        tvDns.setText(OkGoHelper.dnsHttpsList.get(pos));
-                        Hawk.put(HawkConfig.DOH_URL, pos);
+                        int safePos = clampDohIndex(pos);
+                        tvDns.setText(OkGoHelper.dnsHttpsList.get(safePos));
+                        Hawk.put(HawkConfig.DOH_URL, safePos);
 //                        String url = OkGoHelper.getDohUrl(pos);
 //                        OkGoHelper.dnsOverHttps.setUrl(url.isEmpty() ? null : HttpUrl.get(url));
                         OkGoHelper.reloadDns();
@@ -815,10 +821,31 @@ public class ModelSettingFragment extends BaseLazyFragment {
         }
     }
 
+    private int clampDohIndex(int index) {
+        int size = OkGoHelper.dnsHttpsList != null ? OkGoHelper.dnsHttpsList.size() : 0;
+        if (size <= 0) return 0;
+        return Math.max(0, Math.min(index, size - 1));
+    }
+
     private void onClickExitApp(View v) {
         FastClickCheckUtil.check(v);
         try {
             com.github.tvbox.osc.diag.DiagLog.event("user_exit_app");
+        } catch (Throwable ignored) {
+        }
+        android.content.Context ctx = mActivity != null ? mActivity : mContext;
+        if (ctx != null) {
+            try {
+                com.github.tvbox.osc.cache.PlaybackSession.clearSync(ctx);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            com.github.tvbox.osc.server.ControlManager.get().stopServer();
+        } catch (Throwable ignored) {
+        }
+        try {
+            com.github.tvbox.osc.diag.DiagLog.flushSync(300L);
         } catch (Throwable ignored) {
         }
         try {
@@ -827,7 +854,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         } catch (Throwable ignored) {
         }
-        new Handler().postDelayed(() -> {
+        mainHandler.postDelayed(() -> {
             android.os.Process.killProcess(android.os.Process.myPid());
             System.exit(0);
         }, 120);
@@ -836,10 +863,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private void restartAppAfterConfigChanged() {
         Toast.makeText(mContext, "配置已切换,即将重新加载!", Toast.LENGTH_SHORT).show();
         clearConfigSwitchCache();
-        new Handler().postDelayed(new Runnable() {
+        mainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (mActivity != null && !mActivity.isFinishing()) {
+                if (isAdded() && mActivity != null && !mActivity.isFinishing()) {
                     mActivity.onBackPressed();
                 }
             }
@@ -859,7 +886,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     private void restartAppAfterCacheCleared() {
         Toast.makeText(mContext, "缓存已清空,即将回到主页!", Toast.LENGTH_LONG).show();
-        new Handler().postDelayed(new Runnable() {
+        mainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
                 restartApp();
@@ -961,14 +988,20 @@ public class ModelSettingFragment extends BaseLazyFragment {
         if (requestCode != REQUEST_LOCAL_CONFIG || resultCode != android.app.Activity.RESULT_OK || data == null || data.getData() == null) {
             return;
         }
-        String api = localConfigToApi(data.getData());
-        if (api == null || api.isEmpty()) {
-            Toast.makeText(getContext(), "读取本地配置失败", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (apiDialog != null) {
-            apiDialog.setLocalApi(api, selectLocalLive);
-        }
+        final Uri uri = data.getData();
+        new Thread(() -> {
+            final String api = localConfigToApi(uri);
+            mainHandler.post(() -> {
+                if (!isAdded() || getActivity() == null) return;
+                if (api == null || api.isEmpty()) {
+                    Toast.makeText(getContext(), "读取本地配置失败", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (apiDialog != null) {
+                    apiDialog.setLocalApi(api, selectLocalLive);
+                }
+            });
+        }, "local-config-copy").start();
     }
 
     private String localConfigToApi(Uri uri) {
@@ -1080,6 +1113,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     mActivity.runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (!isAdded() || getActivity() == null) return;
                             restartAppAfterCacheCleared();
                         }
                     });
@@ -1095,6 +1129,16 @@ public class ModelSettingFragment extends BaseLazyFragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        mainHandler.removeCallbacksAndMessages(null);
+        if (loadingSearchRemoteTvDialog != null) {
+            try {
+                if (loadingSearchRemoteTvDialog.isShowing()) {
+                    loadingSearchRemoteTvDialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+            loadingSearchRemoteTvDialog = null;
+        }
         SettingActivity.callback = null;
     }
 

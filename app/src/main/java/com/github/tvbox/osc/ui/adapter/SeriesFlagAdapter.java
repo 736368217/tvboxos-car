@@ -1,6 +1,8 @@
 package com.github.tvbox.osc.ui.adapter;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.view.View;
@@ -23,6 +25,16 @@ public class SeriesFlagAdapter extends BaseQuickAdapter<VodInfo.VodSeriesFlag, B
         super(R.layout.item_series_flag, new ArrayList<>());
     }
 
+    private static Activity findActivity(Context context) {
+        while (context instanceof ContextWrapper) {
+            if (context instanceof Activity) {
+                return (Activity) context;
+            }
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        return null;
+    }
+
     @Override
     protected void convert(BaseViewHolder helper, VodInfo.VodSeriesFlag item) {
         TextView tvSeries = helper.getView(R.id.tvSeriesFlag);
@@ -32,8 +44,9 @@ public class SeriesFlagAdapter extends BaseQuickAdapter<VodInfo.VodSeriesFlag, B
         tvSeries.setTextColor(Color.WHITE);
         tvSeries.setTypeface(null, item.selected ? Typeface.BOLD : Typeface.NORMAL);
         helper.setText(R.id.tvSeriesFlag, item.name);
-        View mSeriesGroupTv = ((Activity) helper.itemView.getContext()).findViewById(R.id.mSeriesGroupTv);
-        View mGridViewQuality = ((Activity) helper.itemView.getContext()).findViewById(R.id.mGridViewQuality);
+        Activity activity = findActivity(helper.itemView.getContext());
+        View mSeriesGroupTv = activity != null ? activity.findViewById(R.id.mSeriesGroupTv) : null;
+        View mGridViewQuality = activity != null ? activity.findViewById(R.id.mGridViewQuality) : null;
         if (mSeriesGroupTv != null && mSeriesGroupTv.getVisibility() == View.VISIBLE) {
             helper.itemView.setNextFocusDownId(R.id.mSeriesSortTv);
         } else if (mGridViewQuality != null && mGridViewQuality.getVisibility() == View.VISIBLE) {

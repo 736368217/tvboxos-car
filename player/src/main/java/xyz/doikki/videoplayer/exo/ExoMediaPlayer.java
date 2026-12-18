@@ -19,6 +19,7 @@ import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.analytics.DefaultAnalyticsCollector;
 import com.google.android.exoplayer2.source.DefaultMediaSourceFactory;
 import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.trackselection.MappingTrackSelector;
 import com.google.android.exoplayer2.trackselection.TrackSelector;
@@ -150,6 +151,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void stop() {
+        if (mMediaSourceHelper != null) {
+            mMediaSourceHelper.closeActivePrefetch();
+        }
         if (mInternalPlayer == null)
             return;
         mInternalPlayer.stop();
@@ -340,6 +344,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mRetriedAsHls || mInternalPlayer == null || currentPlayPath == null) {
             return false;
         }
+        if (mMediaSource instanceof HlsMediaSource) {
+            return false;
+        }
         if (!isParsingError(error)) {
             return false;
         }
@@ -348,12 +355,16 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (isNetworkIoError(error) && looksLikeHlsUrl(currentPlayPath)) {
             return false;
         }
+        boolean wasPreparing = mIsPreparing;
+        long resumePos = wasPreparing ? getStartPosition() : Math.max(0L, mInternalPlayer.getCurrentPosition());
         mRetriedAsHls = true;
-        Log.i("Tvbox-runtime", "echo-Exo retry as HLS: " + currentPlayPath);
+        Log.i("Tvbox-runtime", "echo-Exo retry as HLS: " + currentPlayPath + " resumePos=" + resumePos);
         mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, copyHeaders(currentHeaders));
         mIsPreparing = true;
-        mInternalPlayer.setMediaSource(mMediaSource, getStartPosition());
-        markStartPositionApplied();
+        mInternalPlayer.setMediaSource(mMediaSource, resumePos);
+        if (wasPreparing) {
+            markStartPositionApplied();
+        }
         mInternalPlayer.prepare();
         mInternalPlayer.setPlayWhenReady(true);
         return true;
@@ -363,7 +374,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (error == null) return false;
         int code = error.errorCode;
         if (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+                || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                || code == PlaybackException.ERROR_CODE_TIMEOUT) {
             return true;
         }
         Throwable cause = error.getCause();

@@ -154,6 +154,7 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                 com.github.tvbox.osc.diag.CabinAudioRecorder.get().runSelfTest(getContext(), msg -> {
                     if (owner != null) {
                         owner.runOnUiThread(() -> {
+                            if (!isShowing() || owner.isFinishing() || owner.isDestroyed()) return;
                             Toast.makeText(getContext(), msg, Toast.LENGTH_LONG).show();
                             render();
                         });

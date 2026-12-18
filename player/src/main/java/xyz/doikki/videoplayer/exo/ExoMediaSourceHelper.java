@@ -145,7 +145,7 @@ public final class ExoMediaSourceHelper {
         if (contentType == C.TYPE_HLS && isHttpScheme(contentUri)) {
             HlsPrefetchEngine engine = new HlsPrefetchEngine(
                     getOrCreatePrefetchClient(),
-                    bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes, System.currentTimeMillis()),
+                    bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes),
                     msg -> Log.i("HlsPrefetch", msg));
             engine.setNetworkStallListener(this::onNetworkFailure);
             synchronized (mPrefetchLock) {

@@ -166,6 +166,19 @@ public final class OfficialManifest {
                 case '"': out.append('"'); break;
                 case '\\': out.append('\\'); break;
                 case '/': out.append('/'); break;
+                case 'u':
+                    if (i + 4 < value.length()) {
+                        String hex = value.substring(i + 1, i + 5);
+                        try {
+                            out.append((char) Integer.parseInt(hex, 16));
+                            i += 4;
+                            break;
+                        } catch (NumberFormatException ignored) {
+                            // fall through to literal
+                        }
+                    }
+                    out.append('u');
+                    break;
                 default: out.append(next); break;
             }
         }
