@@ -12,21 +12,22 @@ import java.util.Arrays;
  *   <li><b>ITU-R BS.1770 K-Weighting sidechain</b> (2-stage biquad: +4 dB high-shelf head-model
  *       + 38 Hz RLB high-pass, rate-adaptive bilinear transform) for perceptual loudness metering.</li>
  *   <li><b>Dialog-Gated Loudness (speech-anchored leveler)</b>: updates the slow program baseline
- *       only on speech-dominant frames (K-weighted RMS &gt; -42 dBFS, 250–3500 Hz vocal ratio &gt; 0.35,
+ *       only on speech-dominant frames (K-weighted RMS &gt; -32 dBFS, 110–3500 Hz vocal ratio &gt; 0.35,
  *       and stereo center Mid/(Mid+Side) ratio &gt; 0.55), with a 15 s pure-music fallback. Asymmetric
- *       tracking (18 s attack / 5 s release after 3 s bootstrap) prevents shouts/OPs from ducking
+ *       tracking (18 s attack / 14 s release after 3 s bootstrap) prevents shouts/OPs from ducking
  *       subsequent dialogue.</li>
- *   <li><b>3-Band Linkwitz-Riley (LR2) Multiband Compressor</b> at 250 Hz and 3500 Hz (phase-aligned
+ *   <li><b>3-Band Linkwitz-Riley (LR2) Multiband Compressor</b> at 110 Hz and 3500 Hz (phase-aligned
  *       flat all-pass sum {@code LP + (-HP)}):
  *       <ul>
- *         <li>Low (&lt;250 Hz): independent bass explosion control without ever ducking vocals.</li>
- *         <li>Mid-Vocal (250–3500 Hz): transparent &plusmn;2 dB deadband, gentle upward lift (+3.5 dB)
- *             with anti-sigh taper below target - 12 dB, and gentle downward control (-3.5 dB).</li>
+ *         <li>Low (&lt;110 Hz): independent sub-bass control.</li>
+ *         <li>Mid-Vocal (110–3500 Hz): &plusmn;2 dB deadband, gated upward lift (+3.2 to +4 dB)
+ *             with anti-sigh taper below target - 16 dB, and downward control (-3.5 dB).</li>
  *         <li>High (&gt;3500 Hz): mild sibilance guard so female voices stay crisp, never harsh.</li>
  *       </ul></li>
  *   <li><b>Gentle Mid/Side Center-Vocal Presence</b> (stereo only): lifts the vocal-band center
- *       component ({@code Mid}) by up to +1.8 dB proportional to smoothed speech probability,
- *       floating dialogue cleanly ahead of wide-stereo BGM and road noise.</li>
+ *       component ({@code Mid}) by up to +1.5 to +2.2 dB proportional to smoothed speech probability.</li>
+ *   <li><b>Short-term comfort control</b>: apply a linked, downward-only trim to loud passages
+ *       before user gain. Neither the detector nor the limiter controls OEM volume.</li>
  *   <li><b>15 ms Lookahead Transparent Peak Limiter</b>: inspects upcoming frames in a zero-alloc
  *       ring buffer, applies 5 ms smooth attack / 80 ms release gain envelope, and enforces the
  *       strict -1.5 dBFS ({@code 0.841395}) lossless B01 ceiling with zero abrupt clipping.</li>
@@ -62,6 +63,15 @@ final class CarAudioV8Engine {
     private static final float GATE_HOLD_MS = 2500f;
     private static final float GATE_RELEASE_MS = 1500f;
     private static final float GATE_REOPEN_SMOOTH_MS = 180f;
+    private static final float KNOWN_VOICE_REOPEN_MS = 65f;
+    // V8.5: control the short-term level AFTER the program, vocal and center gains combine.
+    // B01's volume stage is downstream: no STREAM_MUSIC index or user-gain feedback here.
+    private static final float COMFORT_AVG_MS = 36f;
+    private static final float COMFORT_KNEE_DB = 5f;
+    private static final float COMFORT_SLOPE = 0.46f;
+    private static final float COMFORT_MAX_CUT_DB = 5.5f;
+    private static final float COMFORT_ATTACK_MS = 8f;
+    private static final float COMFORT_RELEASE_MS = 105f;
     private static final float MID_DEADBAND_DB = 2.0f;
     private static final float MID_UP_SLOPE = 0.30f;
     private static final float MID_MAX_LOCAL_BOOST_DB = 3.2f;
@@ -126,11 +136,11 @@ final class CarAudioV8Engine {
         }
     }
 
-    // Filter banks: K-weighting (2 stages) + LR2 250 Hz (LP, HP) + LR2 3500 Hz (LP, HP)
+    // Filter banks: K-weighting (2 stages) + LR2 110 Hz (LP, HP) + LR2 3500 Hz (LP, HP)
     private final BiquadBank kShelf = new BiquadBank();
     private final BiquadBank kHpf = new BiquadBank();
-    private final BiquadBank lp250 = new BiquadBank();
-    private final BiquadBank hp250 = new BiquadBank();
+    private final BiquadBank lowPass = new BiquadBank();
+    private final BiquadBank highPass = new BiquadBank();
     private final BiquadBank lp3500 = new BiquadBank();
     private final BiquadBank hp3500 = new BiquadBank();
     // Highway-only 2.4 kHz wide-Q vocal presence peaking EQ (0 dB flat bypass when parked).
@@ -156,7 +166,10 @@ final class CarAudioV8Engine {
     private float prevGainMid = 1f;
     private float prevGainHigh = 1f;
     private float prevMidLift = 1f;
+    private float comfortPower;
+    private float comfortCutDb;
     private volatile float noiseAdapt;
+    private float playbackSpeed = 1f;
     private float lastReportedGain = 1f;
 
     // 15 ms Lookahead limiter ring buffer + O(1) monotonic deque for sliding window max
@@ -183,11 +196,12 @@ final class CarAudioV8Engine {
     /** Called on seek/flush: clears lookahead ring, deque, biquad z1/z2, and limiter while preserving noiseAdapt and programDb. */
     void resetStreamBuffers() {
         limGain = 1f;
+        comfortPower = comfortCutDb = 0f;
         ringWritePos = 0;
         kShelf.reset();
         kHpf.reset();
-        lp250.reset();
-        hp250.reset();
+        lowPass.reset();
+        highPass.reset();
         lp3500.reset();
         hp3500.reset();
         presence2k4.reset();
@@ -234,24 +248,25 @@ final class CarAudioV8Engine {
         if (rate == configuredRate && channels == configuredChannels) return;
         configuredRate = rate;
         configuredChannels = channels;
+        comfortPower = comfortCutDb = 0f;
 
         kShelf.ensureChannels(channels);
         kHpf.ensureChannels(channels);
-        lp250.ensureChannels(channels);
-        hp250.ensureChannels(channels);
+        lowPass.ensureChannels(channels);
+        highPass.ensureChannels(channels);
         lp3500.ensureChannels(channels);
         hp3500.ensureChannels(channels);
         presence2k4.ensureChannels(channels);
         kShelf.reset();
         kHpf.reset();
-        lp250.reset();
-        hp250.reset();
+        lowPass.reset();
+        highPass.reset();
         lp3500.reset();
         hp3500.reset();
         presence2k4.reset();
 
         designKWeighting(rate);
-        designLr2(LOW_MID_CROSSOVER_HZ, rate, lp250, hp250);
+        designLr2(LOW_MID_CROSSOVER_HZ, rate, lowPass, highPass);
         designLr2(Math.min(3500.0, rate * 0.42), rate, lp3500, hp3500);
         designPresencePeak(2400.0, 1.1, 0.0, rate, presence2k4);
         lastPresenceGainDb = 0f;
@@ -331,6 +346,8 @@ final class CarAudioV8Engine {
                 (1.0 - alpha / a) / a0);
     }
 
+    void setPlaybackSpeed(float speed) { playbackSpeed = speed; }
+
     float currentNoiseAdapt() {
         return noiseAdapt;
     }
@@ -346,18 +363,7 @@ final class CarAudioV8Engine {
         int count = frames * channels;
         if (userGain <= 0.0001f) {
             Arrays.fill(pcm, 0, count, 0f);
-            Arrays.fill(ringPcm, 0f);
-            dequeHead = 0;
-            dequeTail = 0;
-            dequeSize = 0;
-            sampleCounter = 0L;
-            kShelf.reset();
-            kHpf.reset();
-            lp250.reset();
-            hp250.reset();
-            lp3500.reset();
-            hp3500.reset();
-            presence2k4.reset();
+            if (lastReportedGain != 0f) resetStreamBuffers();
             prevGainLow = 0f;
             prevGainMid = 0f;
             prevGainHigh = 0f;
@@ -384,8 +390,8 @@ final class CarAudioV8Engine {
                 float kVal = kHpf.step(ch, kShelf.step(ch, x));
                 kEnergy += (double) kVal * kVal;
 
-                float low = lp250.step(ch, x);
-                float midHigh = -hp250.step(ch, x);
+                float low = lowPass.step(ch, x);
+                float midHigh = -highPass.step(ch, x);
                 float mid = lp3500.step(ch, midHigh);
                 float high = -hp3500.step(ch, midHigh);
 
@@ -452,12 +458,13 @@ final class CarAudioV8Engine {
         speechProb = follow(speechProb, isSpeech ? 1f : 0f, ms, isSpeech ? 80f : 300f);
         softSpeechProb = follow(softSpeechProb, isSoftSpeech ? 1f : 0f, ms, isSoftSpeech ? 60f : 260f);
 
-        // Phase 2: Slow cabin road-noise adaptation (12 s rise / 15 s fall; NaN or <= -64 dBFS -> 0).
+        // PCM runs before Exo time stretching. Only the physical cabin envelope follows
+        // listening time (8 s rise / 15 s decay); voice and lookahead stay in media time.
         float targetAdapt = Float.isNaN(cabinNoiseFloorDb)
                 ? 0f
                 : clamp((cabinNoiseFloorDb - NOISE_FLOOR_QUIET_DB)
                         / (NOISE_FLOOR_HIGH_DB - NOISE_FLOOR_QUIET_DB), 0f, 1f);
-        noiseAdapt = follow(noiseAdapt, targetAdapt, ms,
+        noiseAdapt = follow(noiseAdapt, targetAdapt, ms / playbackSpeed,
                 targetAdapt > noiseAdapt ? NOISE_ADAPT_ATTACK_MS : NOISE_ADAPT_RELEASE_MS);
         if (targetAdapt == 0f && noiseAdapt < 0.001f) noiseAdapt = 0f;
         float effectiveTargetDb = TARGET_DB + NOISE_ADAPT_TARGET_LIFT_DB * noiseAdapt;
@@ -490,8 +497,11 @@ final class CarAudioV8Engine {
                 }
             }
             float targetMakeupDb = clamp(effectiveTargetDb - programDb, -MAX_PROG_CUT_DB, effectiveMaxProgBoostDb);
-            // Smooth gate re-entry so whispered dialogue after a pause never snaps gain in 10 ms.
-            lastProgMakeupDb = follow(lastProgMakeupDb, targetMakeupDb, ms, GATE_REOPEN_SMOOTH_MS);
+            // Recover an established voice faster after silence. Never accelerate the first
+            // loudness estimate, an isolated breath or the noise-only branch.
+            float reopenMs = isSpeech && programActiveMs >= PROG_BOOTSTRAP_MS
+                    ? KNOWN_VOICE_REOPEN_MS : GATE_REOPEN_SMOOTH_MS;
+            lastProgMakeupDb = follow(lastProgMakeupDb, targetMakeupDb, ms, reopenMs);
             progMakeupDb = lastProgMakeupDb;
         } else if (gateOpen && gateHoldRemainingMs > 0f) {
             gateHoldRemainingMs = Math.max(0f, gateHoldRemainingMs - ms);
@@ -518,13 +528,19 @@ final class CarAudioV8Engine {
         float lowLocalDb = -Math.min(7.0f, Math.max(0f, envLowDb - (-16.0f)) * 0.55f)
                 - NOISE_ADAPT_LOW_CUT_DB * noiseAdapt;
 
-        // Faster vocal-band upward envelope (140 ms attack / 450 ms release) so short soft sentences
-        // become immediately audible without dragging breaths/ambience up (gated by softSpeechProb).
-        envMidDb = follow(envMidDb, mNorm, ms, mNorm > envMidDb ? 140f : 450f);
+        // A raised line must not inherit the quiet line's boost for 140 ms. Speed up only
+        // on a genuinely strong onset; preserve small inflections and the soft-speech gate.
         float midTarget = effectiveTargetDb - 1.0f;
+        float onset = clamp((mNorm - midTarget) / 6f, 0f, 1f);
+        float midAttack = 140f - 115f * onset;
+        // Once the anti-breath taper reaches zero, deeper silence must not keep dragging
+        // the detector down to -120 dBFS. Otherwise the next word spends its first 200 ms
+        // climbing out of a fictitious hole. The input and the gate still see true silence.
+        float sighKnee = midTarget - ANTI_SIGH_BELOW_TARGET_DB;
+        float detectorFloor = sighKnee - ANTI_SIGH_TAPER_SPAN_DB;
+        envMidDb = Math.max(detectorFloor, follow(envMidDb, mNorm, ms, mNorm > envMidDb ? midAttack : 450f));
         float midLocalDb;
         if (envMidDb < midTarget - MID_DEADBAND_DB) {
-            float sighKnee = midTarget - ANTI_SIGH_BELOW_TARGET_DB;
             float rawLift;
             if (envMidDb < sighKnee) {
                 float taper = Math.max(0f, 1f - (sighKnee - envMidDb) / ANTI_SIGH_TAPER_SPAN_DB);
@@ -547,10 +563,9 @@ final class CarAudioV8Engine {
         envHighDb = follow(envHighDb, hNorm, ms, hNorm > envHighDb ? 60f : 350f);
         float highLocalDb = -Math.min(4.0f, Math.max(0f, envHighDb - (-19.5f)) * 0.35f);
 
-        // Keep low (<250 Hz) and high (>3.5 kHz) caps strictly restrained so whispers & SBR highs stay clean.
-        float endGainLow = userGain * dbToLinear(clamp(progMakeupDb + lowLocalDb, -12f, 10.0f));
-        float endGainMid = userGain * dbToLinear(clamp(progMakeupDb + midLocalDb, -10f, effectiveMidCapDb));
-        float endGainHigh = userGain * dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 10.0f));
+        float lowGain = dbToLinear(clamp(progMakeupDb + lowLocalDb, -12f, 10.0f));
+        float midGain = dbToLinear(clamp(progMakeupDb + midLocalDb, -10f, effectiveMidCapDb));
+        float highGain = dbToLinear(clamp(progMakeupDb + highLocalDb, -10f, 10.0f));
         float vocalPresence = Math.max(speechProb, softSpeechProb);
         float endMidLift = channels == 2 ? dbToLinear(effectiveMidSideLiftDb * vocalPresence) : 1f;
 
@@ -573,6 +588,21 @@ final class CarAudioV8Engine {
             presence2k4.reset();
             lastPresenceGainDb = 0f;
         }
+
+        // Project band power at unity user gain, including M/S lift. Don't let sub-bass or
+        // LFE duck dialogue. A real center channel must not be diluted by silent surrounds.
+        double midPower = midEnergy * invCount;
+        if (channels == 2) {
+            midPower = (vocalMidEnergy * endMidLift * endMidLift + vocalSideEnergy) / frames;
+        } else if (multichannel) {
+            midPower = Math.max(centerMidEnergy / frames, vocalMidEnergyAll / ((channels - 1.0) * frames));
+        }
+        double highPower = multichannel ? vocalHighEnergy / ((channels - 1.0) * frames) : highEnergy * invCount;
+        float projectedPower = (float) (midPower * midGain * midGain + highPower * highGain * highGain);
+        float linkedGain = userGain * comfortGain(projectedPower, effectiveTargetDb, ms);
+        float endGainLow = linkedGain * lowGain;
+        float endGainMid = linkedGain * midGain;
+        float endGainHigh = linkedGain * highGain;
 
         // 4. Recombine 3 bands + Mid/Side center-vocal lift + 15 ms Lookahead Peak Limiter
         float invFrames = 1f / frames;
@@ -647,8 +677,8 @@ final class CarAudioV8Engine {
 
         kShelf.flushSubnormals();
         kHpf.flushSubnormals();
-        lp250.flushSubnormals();
-        hp250.flushSubnormals();
+        lowPass.flushSubnormals();
+        highPass.flushSubnormals();
         lp3500.flushSubnormals();
         hp3500.flushSubnormals();
         presence2k4.flushSubnormals();
@@ -662,6 +692,22 @@ final class CarAudioV8Engine {
         lastReportedGain = endGainMid * gLim;
         return lastReportedGain;
     }
+
+    /** Power averaging, not dB averaging: a quiet gap cannot mask the next loud syllable.
+     * The quadratic knee joins unity to a gentle downward slope without a gain step.
+     * This never adds gain or changes the peak ceiling, channel balance or lookahead. */
+    private float comfortGain(float power, float referenceDb, float ms) {
+        comfortPower = follow(comfortPower, power, ms, COMFORT_AVG_MS);
+        float over = (float) (10 * Math.log10(Math.max(1e-12, comfortPower))) - referenceDb - 0.5f;
+        float knee = Math.max(0f, over + COMFORT_KNEE_DB);
+        float excess = over >= COMFORT_KNEE_DB ? over : knee * knee / (4 * COMFORT_KNEE_DB);
+        float cut = Math.min(COMFORT_MAX_CUT_DB, COMFORT_SLOPE * excess);
+        comfortCutDb = follow(comfortCutDb, cut, ms,
+                cut > comfortCutDb ? COMFORT_ATTACK_MS : COMFORT_RELEASE_MS);
+        return dbToLinear(-comfortCutDb);
+    }
+
+    float currentComfortCutDb() { return comfortCutDb; }
 
     /** O(1) amortized sliding-window maximum over the last {@code lookaheadFrames} frames. */
     private float pushWindowMax(float peak) {

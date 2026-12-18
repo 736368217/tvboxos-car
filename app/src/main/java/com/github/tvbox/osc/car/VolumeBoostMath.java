@@ -4,7 +4,7 @@ package com.github.tvbox.osc.car;
  * 音量增益上限与换算，纯 Java，便于宿主机测试。
  *
  * <p>r76：用户实测「天天顶着 300% 上限」仍觉得视频比音乐轻，明确要求把上限改到
- * 500%，自己按 1% 档位调。所有 clamp / 手势 / PCM / 非 PCM 换算都必须引用这里的常量，
+ * 500%，自己按 5% 档位调。所有 clamp / 手势 / PCM / 非 PCM 换算都必须引用这里的常量，
  * 不允许在链路里再写死 3f。自动电平对齐也不会因为用户手动调音量而让位。</p>
  */
 public final class VolumeBoostMath {
@@ -16,8 +16,8 @@ public final class VolumeBoostMath {
     public static final int MAX_BOOST_MB = 1400;
     /** 拖动时的量化步进，避免每个像素都重建效果链。 */
     private static final int QUANTUM_MB = 25;
-    /** 1% 一档：0/1/2…500%。 */
-    private static final float GESTURE_DETENT = 0.01f;
+    /** App gesture only. The B01 media knob controls a later stage, not this multiplier. */
+    private static final float GESTURE_DETENT = 0.05f;
 
     private VolumeBoostMath() {
     }
@@ -42,10 +42,12 @@ public final class VolumeBoostMath {
         return volume * clamp(factor, 0f, 1f);
     }
 
-    /** Nearest 1-percent detent, computed from the entire gesture rather than move count. */
+    /** Keep a saved r120 percentage until a deliberate move, then use the original 5% grid. */
     public static float gestureVolume(float start, float deltaY, int height) {
-        float value = clamp(start, 0f, MAX_GAIN) + deltaY / Math.max(1, height);
-        return Math.round(clamp(value, 0f, MAX_GAIN) / GESTURE_DETENT) * GESTURE_DETENT;
+        float base = clampGain(start);
+        float delta = deltaY / Math.max(1, height);
+        if (Math.abs(delta) < GESTURE_DETENT / 2f) return base;
+        return Math.round(clampGain(base + delta) / GESTURE_DETENT) * GESTURE_DETENT;
     }
 
     /** 全链路唯一的增益夹取入口。 */

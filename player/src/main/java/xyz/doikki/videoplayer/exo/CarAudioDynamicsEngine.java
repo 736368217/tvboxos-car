@@ -136,6 +136,10 @@ public final class CarAudioDynamicsEngine {
         return v8Engine.currentNoiseAdapt();
     }
 
+    float v8ComfortCutDb() { return v8Engine.currentComfortCutDb(); }
+
+    void setPlaybackSpeed(float speed) { v8Engine.setPlaybackSpeed(speed); }
+
     /** Renderer-thread only. Process up to 10 ms, using one gain for every channel of a frame. */
     float process(float[] pcm, int frames, int channels, int rate, Mode mode, float userGain) {
         return process(pcm, frames, channels, rate, mode, userGain, Float.NaN);
@@ -145,17 +149,17 @@ public final class CarAudioDynamicsEngine {
     float process(float[] pcm, int frames, int channels, int rate, Mode mode, float userGain, float cabinNoiseFloorDb) {
         if (frames <= 0 || channels <= 0) return lastGain;
         int count = frames * channels;
+        // V8 must see mute too; otherwise its 15 ms delay line replays pre-mute audio.
+        if (mode == Mode.CAR_DIALOGUE_V8) {
+            lastGain = v8Engine.process(pcm, frames, channels, rate, userGain, cabinNoiseFloorDb);
+            limiterGain = 1f;
+            return lastGain;
+        }
         if (userGain <= 0.0001f) {
             Arrays.fill(pcm, 0, count, 0f);
             lastGain = 0f;
             limiterGain = 1f;
             return 0f;
-        }
-
-        if (mode == Mode.CAR_DIALOGUE_V8) {
-            lastGain = v8Engine.process(pcm, frames, channels, rate, userGain, cabinNoiseFloorDb);
-            limiterGain = 1f;
-            return lastGain;
         }
         boolean dynamics = mode != Mode.OFF && mode != Mode.ORIGINAL;
         if (!dynamics) {

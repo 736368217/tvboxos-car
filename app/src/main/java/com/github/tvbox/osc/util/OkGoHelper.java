@@ -429,17 +429,7 @@ public class OkGoHelper {
                 base.dns(), createDirectDohFallbackDns(), null);
         return base.newBuilder().dns(dns).eventListenerFactory(dns.createEventListenerFactory())
                 .connectTimeout(4, TimeUnit.SECONDS)
-                .addInterceptor(chain -> {
-                    okhttp3.Request request = chain.request();
-                    try {
-                        return chain.proceed(request);
-                    } catch (java.net.ConnectException | java.net.SocketTimeoutException failure) {
-                        // connectFailed has updated DNS ranking. Never replay a POST or a cancelled call.
-                        if (chain.call().isCanceled() || !"GET".equals(request.method())
-                                || !dns.hasActiveFallback(request.url().host())) throw failure;
-                        return chain.proceed(request);
-                    }
-                }).build();
+                .addInterceptor(dns.siteRetryInterceptor()).build();
     }
 
     static volatile OkHttpClient defaultClient = null;

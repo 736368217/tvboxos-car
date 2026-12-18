@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.Call;
 import okhttp3.Dns;
 import okhttp3.EventListener;
+import okhttp3.Interceptor;
 import okhttp3.Protocol;
 
 /**
@@ -237,13 +238,43 @@ public final class SmartMediaDns implements Dns {
         penalizedUntilMs.clear();
     }
 
+    /** One typed tag per site GET. An earlier failure, a read timeout, or a concurrent
+     * request for the same host must never authorize a second request. */
+    public static final class SiteAttempt {
+        private volatile java.io.IOException connectFailure;
+    }
+
+    public Interceptor siteRetryInterceptor() {
+        return chain -> {
+            Call call = chain.call();
+            okhttp3.Request request = chain.request();
+            SiteAttempt attempt = call.request().tag(SiteAttempt.class);
+            if (attempt == null || !"GET".equals(request.method())) return chain.proceed(request);
+            attempt.connectFailure = null;
+            try {
+                return chain.proceed(request);
+            } catch (java.net.ConnectException | java.net.SocketTimeoutException failure) {
+                if (failure != attempt.connectFailure || call.isCanceled() || Thread.currentThread().isInterrupted()
+                        || !hasActiveFallback(request.url().host())) throw failure;
+                return chain.proceed(request);
+            }
+        };
+    }
+
     /** Attaches automatic per-IP connect-failure penalty & success recovery to an OkHttpClient. */
     public EventListener.Factory createEventListenerFactory() {
         return new EventListener.Factory() {
             @Override
             public EventListener create(Call call) {
-                final String host = call.request().url().host();
+                final SiteAttempt attempt = call.request().tag(SiteAttempt.class);
                 return new EventListener() {
+                    private String host = call.request().url().host();
+
+                    @Override public void dnsStart(Call c, String domainName) {
+                        // A CDN hop or redirect may be connecting to a different host.
+                        host = domainName;
+                    }
+
                     @Override
                     public void connectEnd(Call c, InetSocketAddress inetSocketAddress,
                                            Proxy proxy, Protocol protocol) {
@@ -258,9 +289,10 @@ public final class SmartMediaDns implements Dns {
                     @Override
                     public void connectFailed(Call c, InetSocketAddress inetSocketAddress,
                                               Proxy proxy, Protocol protocol, java.io.IOException ioe) {
-                        if (proxy == null || proxy.type() == Proxy.Type.DIRECT) {
+                        if (!c.isCanceled() && (proxy == null || proxy.type() == Proxy.Type.DIRECT)) {
                             InetAddress addr = inetSocketAddress != null ? inetSocketAddress.getAddress() : null;
                             if (addr != null) {
+                                if (attempt != null) attempt.connectFailure = ioe;
                                 reportFailure(host, addr.getHostAddress());
                             }
                         }

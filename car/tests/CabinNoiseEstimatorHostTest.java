@@ -22,7 +22,7 @@ public final class CabinNoiseEstimatorHostTest {
     public static void main(String[] args) {
         int rate = 16_000;
         int frame = 320; // 20 ms
-        CabinNoiseEstimator est = new CabinNoiseEstimator(rate);
+        CabinNoiseEstimator est = new CabinNoiseEstimator(rate, 45_000L);
 
         // 1. Loud playback (-18 dBFS) MUST NOT update cabin noise floor (zero speaker feedback)
         short[] loudMic = sine(rate, frame, 120.0, 0.35);
@@ -49,7 +49,7 @@ public final class CabinNoiseEstimatorHostTest {
                 "loud playback leaves established noise floor untouched: " + est.noiseFloorDb());
 
         // 4. High-frequency vocal tone (2500 Hz, same amp) is rejected by 50-250 Hz bandpass
-        CabinNoiseEstimator estHi = new CabinNoiseEstimator(rate);
+        CabinNoiseEstimator estHi = new CabinNoiseEstimator(rate, 45_000L);
         short[] hiTone = sine(rate, frame, 2500.0, 0.0224);
         for (int i = 0; i < 30; i++) {
             estHi.processFrame(hiTone, frame, -55.0f);
@@ -66,7 +66,7 @@ public final class CabinNoiseEstimatorHostTest {
 
         // 6. Agile highway on-ramp tracking (r112): after parked baseline, 70 highway frames (~1.4 s quiet gaps)
         // must push the estimated floor within 2 dB of highway road noise (no lingering 30-60 s lag).
-        CabinNoiseEstimator estRamp = new CabinNoiseEstimator(rate);
+        CabinNoiseEstimator estRamp = new CabinNoiseEstimator(rate, 45_000L);
         short[] parked = sine(rate, frame, 120.0, 0.0005);   // ~-69 dBFS
         short[] highway = sine(rate, frame, 120.0, 0.0040);  // ~-51 dBFS
         for (int i = 0; i < 40; i++) estRamp.processFrame(parked, frame, -60.0f);
@@ -78,7 +78,7 @@ public final class CabinNoiseEstimatorHostTest {
 
         // 7. 300 ms quiet-playback holdoff (15 x 20ms frames) rejects 250 ms residual speaker tail
         // immediately after loud playback stops.
-        CabinNoiseEstimator estHoldoff = new CabinNoiseEstimator(rate);
+        CabinNoiseEstimator estHoldoff = new CabinNoiseEstimator(rate, 45_000L);
         // Seed baseline with quiet parked noise.
         for (int i = 0; i < 30; i++) estHoldoff.processFrame(parked, frame, -60.0f);
         int samplesBeforeLoud = estHoldoff.sampleCount();
@@ -101,6 +101,27 @@ public final class CabinNoiseEstimatorHostTest {
         estHoldoff.processFrame(parked, frame, -60.0f);
         check(estHoldoff.sampleCount() == samplesBeforeLoud + 1,
                 "frame 16 (after 300ms holdoff) resumes sampling: count=" + estHoldoff.sampleCount());
+
+        // Freshness is about independent samples, not a change of the numeric percentile.
+        for (int i = 0; i < 110; i++) estHoldoff.processFrame(highway, frame, -60f);
+        check(Float.isFinite(estHoldoff.freshNoiseFloorDb()), "full window still publishes fresh observations");
+        estHoldoff.processFrame(highway, frame, -60f);
+        check(Float.isFinite(estHoldoff.freshNoiseFloorDb()), "unchanged fresh percentile is valid");
+        estHoldoff.processFrame(loudMic, frame, -15f);
+        check(Float.isNaN(estHoldoff.freshNoiseFloorDb()) && Float.isFinite(estHoldoff.noiseFloorDb()),
+                "loud playback may retain, but must not renew, the last road measurement");
+        for (int i = 0; i < 2249; i++) estHoldoff.processFrame(parked, frame, Float.NaN);
+        check(Float.isNaN(estHoldoff.noiseFloorDb()) && estHoldoff.sampleCount() == 0,
+                "45 s without a usable gap expires the old percentile window");
+        for (int i = 0; i < 22; i++) estHoldoff.processFrame(parked, frame, -60f);
+        check(Float.isNaN(estHoldoff.freshNoiseFloorDb()), "new floor waits for holdoff and 8 samples");
+        estHoldoff.processFrame(parked, frame, -60f);
+        check(estHoldoff.freshNoiseFloorDb() < -66f, "fresh parked data, no stale highway carryover");
+        for (int i = 0; i < 100; i++) estHoldoff.processFrame(zeros, frame, -60f);
+        check(Float.isNaN(estHoldoff.noiseFloorDb()) && estHoldoff.consecutiveZeroFrames() == 100,
+                "silenced recorder discards stale window but keeps silence count");
+        estHoldoff.processFrame(parked, frame, -60f);
+        check(Float.isNaN(estHoldoff.freshNoiseFloorDb()), "mic recovery observes fresh holdoff");
 
         System.out.printf(Locale.ROOT,
                 "CabinNoiseEstimatorHostTest PASS checks=%d roadFloor=%.2f dBFS hiBand=%.2f dBFS ramp=%.1f->%.1f%n",

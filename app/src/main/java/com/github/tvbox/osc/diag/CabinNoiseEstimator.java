@@ -18,6 +18,7 @@ public final class CabinNoiseEstimator {
     private static final int WINDOW_SLOTS = 80; // ~1.6s of quiet-gap frames (20 ms each): agile on highway on-ramps
     private static final int MIN_VALID_SAMPLES = 8;
 
+    private final long staleSamples;
     private final int sampleRate;
     // 2nd-order biquad bandpass (50-250 Hz: 50 Hz HPF + 250 Hz LPF)
     private double hpB0, hpB1, hpB2, hpA1, hpA2;
@@ -29,14 +30,17 @@ public final class CabinNoiseEstimator {
     private int writeIndex;
     private volatile int sampleCount;
     private int quietHoldoffCount;
+    private boolean freshEstimate;
+    private long samplesSinceGap;
 
     private volatile float lastMicRmsDb = -96f;
     private volatile float lastBandRmsDb = -96f;
     private volatile float noiseFloorDb = Float.NaN;
     private volatile int consecutiveZeroFrames;
 
-    public CabinNoiseEstimator(int sampleRate) {
+    public CabinNoiseEstimator(int sampleRate, long maxAgeMs) {
         this.sampleRate = Math.max(8000, sampleRate);
+        this.staleSamples = this.sampleRate * maxAgeMs / 1000;
         designFilters(this.sampleRate);
     }
 
@@ -62,12 +66,17 @@ public final class CabinNoiseEstimator {
 
     public synchronized void reset() {
         hpZ1 = hpZ2 = lpZ1 = lpZ2 = 0d;
-        writeIndex = 0;
-        sampleCount = 0;
+        clearWindow();
         quietHoldoffCount = 0;
         consecutiveZeroFrames = 0;
         lastMicRmsDb = -96f;
         lastBandRmsDb = -96f;
+    }
+
+    private void clearWindow() {
+        writeIndex = sampleCount = 0;
+        samplesSinceGap = 0;
+        freshEstimate = false;
         noiseFloorDb = Float.NaN;
     }
 
@@ -80,6 +89,7 @@ public final class CabinNoiseEstimator {
      * @return true if this frame was digitally all-zero (useful for silenced-mic detection)
      */
     public synchronized boolean processFrame(short[] pcm, int length, float playbackRmsDb) {
+        freshEstimate = false;
         if (pcm == null || length <= 0) return true;
         double fullEnergy = 0d;
         double bandEnergy = 0d;
@@ -110,29 +120,31 @@ public final class CabinNoiseEstimator {
         lastMicRmsDb = fullDb;
         lastBandRmsDb = bandDb;
 
-        // Only update cabin noise floor during sustained playback quiet gaps (zero speaker feedback).
-        if (playbackRmsDb < QUIET_GAP_PLAYBACK_DB) {
-            if (!allZero) {
-                if (quietHoldoffCount < QUIET_HOLDOFF_FRAMES) {
-                    quietHoldoffCount++;
-                } else {
-                    quietSamples[writeIndex] = bandDb;
-                    writeIndex = (writeIndex + 1) % WINDOW_SLOTS;
-                    if (sampleCount < WINDOW_SLOTS) sampleCount++;
-                    if (sampleCount >= MIN_VALID_SAMPLES) {
-                        System.arraycopy(quietSamples, 0, scratchSort, 0, sampleCount);
-                        Arrays.sort(scratchSort, 0, sampleCount);
-                        int p20 = Math.max(0, (int) Math.floor(sampleCount * 0.20));
-                        noiseFloorDb = scratchSort[p20];
-                    }
-                }
-            }
-        } else {
+        // Don't let a single new gap resurrect a full window of old driving conditions.
+        samplesSinceGap += length;
+        if (samplesSinceGap >= staleSamples || consecutiveZeroFrames == 100) clearWindow();
+        if (allZero || !(playbackRmsDb < QUIET_GAP_PLAYBACK_DB)) {
+            // Includes NaN: the playback sink has not supplied a recent measurement.
             quietHoldoffCount = 0;
+        } else if (quietHoldoffCount < QUIET_HOLDOFF_FRAMES) {
+            quietHoldoffCount++;
+        } else {
+            samplesSinceGap = 0;
+            quietSamples[writeIndex] = bandDb;
+            writeIndex = (writeIndex + 1) % WINDOW_SLOTS;
+            if (sampleCount < WINDOW_SLOTS) sampleCount++;
+            if (sampleCount >= MIN_VALID_SAMPLES) {
+                System.arraycopy(quietSamples, 0, scratchSort, 0, sampleCount);
+                Arrays.sort(scratchSort, 0, sampleCount);
+                noiseFloorDb = scratchSort[sampleCount / 5];
+                freshEstimate = true;
+            }
         }
         return allZero;
     }
 
+    /** Publish even if the percentile is unchanged, but only after a new valid sample. */
+    public synchronized float freshNoiseFloorDb() { return freshEstimate ? noiseFloorDb : Float.NaN; }
     public float noiseFloorDb() { return noiseFloorDb; }
     public float lastMicRmsDb() { return lastMicRmsDb; }
     public float lastBandRmsDb() { return lastBandRmsDb; }

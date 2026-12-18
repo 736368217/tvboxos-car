@@ -99,7 +99,7 @@ public final class CabinAudioRecorder {
 
     private static final CabinAudioRecorder INSTANCE = new CabinAudioRecorder();
 
-    private final CabinNoiseEstimator noiseEstimator = new CabinNoiseEstimator(SAMPLE_RATE);
+    private final CabinNoiseEstimator noiseEstimator = new CabinNoiseEstimator(SAMPLE_RATE, AudioGainProcessor.CABIN_NOISE_STALE_MS);
     private final ExecutorService finalizer = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "cabin-audio-finalize");
         t.setDaemon(true);
@@ -728,7 +728,6 @@ public final class CabinAudioRecorder {
     }
 
     private void captureLoop(int generation) {
-        noiseEstimator.reset();
         cleanStaleTempFiles();
         logInputDevicesOnce(appContext, false);
         int openFailStreak = 0;
@@ -779,6 +778,8 @@ public final class CabinAudioRecorder {
                     if (stopRequested || generation != captureGeneration || !isEnabled() || !playbackActive) {
                         break;
                     }
+                    noiseEstimator.reset();
+                    AudioGainProcessor.clearCabinNoiseFloor();
                     setState(State.RUNNING);
                 }
                 lastDiagError = "";
@@ -806,22 +807,27 @@ public final class CabinAudioRecorder {
                     if (monoCount <= 0) continue;
 
                     float playDb = AudioGainProcessor.latestOutputRmsDb();
-                    noiseEstimator.processFrame(monoBuf, monoCount, playDb);
-                    float curFloor = noiseEstimator.noiseFloorDb();
-                    if (!Float.isNaN(curFloor)) {
-                        lastKnownNoiseFloorDb = curFloor;
-                        if (noiseEstimator.consecutiveZeroFrames() < 100) {
+                    // read() may finish after stop or a new session. Don't re-stamp a cached
+                    // percentile when playback or mic silence prevents a fresh measurement.
+                    boolean silenced;
+                    synchronized (this) {
+                        if (stopRequested || generation != captureGeneration || yieldRequested) break;
+                        noiseEstimator.processFrame(monoBuf, monoCount, playDb);
+                        float curFloor = noiseEstimator.freshNoiseFloorDb();
+                        if (!Float.isNaN(curFloor)) {
+                            lastKnownNoiseFloorDb = curFloor;
                             AudioGainProcessor.updateCabinNoiseFloorDb(curFloor);
                         }
+                        silenced = noiseEstimator.consecutiveZeroFrames() == 100;
+                        if (silenced) {
+                            silencedEvents.incrementAndGet();
+                            AudioGainProcessor.clearCabinNoiseFloor();
+                            setState(State.SILENCED);
+                        } else if (state == State.SILENCED && noiseEstimator.consecutiveZeroFrames() == 0) {
+                            setState(State.RUNNING);
+                        }
                     }
-                    if (noiseEstimator.consecutiveZeroFrames() == 100) {
-                        silencedEvents.incrementAndGet();
-                        AudioGainProcessor.clearCabinNoiseFloor();
-                        setState(State.SILENCED);
-                        DiagLog.event("cabin_rec_silenced_zeros");
-                    } else if (state == State.SILENCED && noiseEstimator.consecutiveZeroFrames() == 0) {
-                        setState(State.RUNNING);
-                    }
+                    if (silenced) DiagLog.event("cabin_rec_silenced_zeros");
 
                     if (slice != null) {
                         slice.writePcm(monoBuf, monoCount);
@@ -869,8 +875,9 @@ public final class CabinAudioRecorder {
                         clearActiveSlice(slice.outputFile);
                     }
                 }
-                if (activeSessionId == mySessionId) {
-                    activeSessionId = -1;
+                synchronized (this) {
+                    if (generation == captureGeneration) AudioGainProcessor.clearCabinNoiseFloor();
+                    if (activeSessionId == mySessionId) activeSessionId = -1;
                 }
                 if (activeRecord == record) {
                     activeRecord = null;
@@ -1247,7 +1254,7 @@ public final class CabinAudioRecorder {
             int rawFrameSamples = Math.max(FRAME_SAMPLES, cfg.sampleRate / 50) * cfg.channelCount;
             short[] rawBuf = new short[rawFrameSamples];
             short[] monoBuf = new short[resampler.maxOutputSamples(rawFrameSamples)];
-            CabinNoiseEstimator testEst = new CabinNoiseEstimator(SAMPLE_RATE);
+            CabinNoiseEstimator testEst = new CabinNoiseEstimator(SAMPLE_RATE, AudioGainProcessor.CABIN_NOISE_STALE_MS);
             AacSliceWriter writer = null;
             File testFile = null;
             int nonZero = 0, totalReads = 0;

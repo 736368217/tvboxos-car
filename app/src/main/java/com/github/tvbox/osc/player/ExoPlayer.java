@@ -45,6 +45,7 @@ import java.util.Map;
 
 import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 import xyz.doikki.videoplayer.exo.ExoMediaPlayer;
+import xyz.doikki.videoplayer.exo.HlsReadProgress;
 
 public class ExoPlayer extends ExoMediaPlayer {
 
@@ -55,6 +56,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     private static AudioTrackMemory memory;
     private volatile long internalSubtitleDelayUs;
     private volatile float audioGain = 1f;
+    private float audioPlaybackSpeed = 1f;
     private volatile Mode audioProcessingMode = Mode.CAR_DIALOGUE_V8;
     private final ArrayList<xyz.doikki.videoplayer.exo.AudioGainProcessor> audioGainProcessors = new ArrayList<>();
     private final xyz.doikki.videoplayer.exo.VideoSourceFpsEstimator sourceFpsEstimator =
@@ -69,13 +71,20 @@ public class ExoPlayer extends ExoMediaPlayer {
     private long bufferingPosition;
     private long bufferingBufferedPosition;
     private int bufferingSpeedDeferrals;
+    private long bufferingReadBytes;
+
+    private HlsReadProgress hlsReadProgress() {
+        if (mMediaSource == null) return null;
+        com.google.android.exoplayer2.MediaItem.LocalConfiguration local = mMediaSource.getMediaItem().localConfiguration;
+        return local != null && local.tag instanceof HlsReadProgress ? (HlsReadProgress) local.tag : null;
+    }
     private final Runnable bufferingTimeout = new Runnable() {
         @Override
         public void run() {
             if (!shouldCheckBuffering()) {
-            bufferingSpeedDeferrals = 0;
-            return;
-        }
+                bufferingSpeedDeferrals = 0;
+                return;
+            }
             long position = mInternalPlayer.getCurrentPosition();
             long bufferedPosition = mInternalPlayer.getBufferedPosition();
             long speedKBps = xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L;
@@ -86,9 +95,14 @@ public class ExoPlayer extends ExoMediaPlayer {
                 scheduleBufferingCheck();
                 return;
             }
-            if (mInternalPlayer.isLoading() && speedKBps >= 32L
-                    && bufferingSpeedDeferrals < MAX_SPEED_DEFERRED_CHECKS) {
+            HlsReadProgress reads = hlsReadProgress();
+            boolean loadingProgress = reads != null
+                    ? reads.shouldWait(bufferingReadBytes, bufferingSpeedDeferrals)
+                    : speedKBps >= 32L && bufferingSpeedDeferrals < MAX_SPEED_DEFERRED_CHECKS;
+            if (mInternalPlayer.isLoading() && loadingProgress) {
                 bufferingSpeedDeferrals++;
+                if (reads != null) LOG.i("echo-hls-wait deliveredKB=" + (reads.bytes() - bufferingReadBytes) / 1024
+                        + " checks=" + bufferingSpeedDeferrals + " position=" + position);
                 scheduleBufferingCheck();
                 return;
             }
@@ -98,6 +112,7 @@ public class ExoPlayer extends ExoMediaPlayer {
                     + ", speed=" + mInternalPlayer.getPlaybackParameters().speed
                     + ", totalBuffered=" + mInternalPlayer.getTotalBufferedDuration()
                     + ", exoSpeedKBps=" + speedKBps
+                    + ", deliveredKB=" + (reads == null ? -1L : (reads.bytes() - bufferingReadBytes) / 1024)
                     + ", recoveryAttempted=" + bufferingRecoveryAttempted
                     + ", recoveryReadyPosition=" + bufferingRecoveryReadyPosition);
             logBufferingDecoders("stalled");
@@ -114,7 +129,7 @@ public class ExoPlayer extends ExoMediaPlayer {
             if (currentPlayPath != null) {
                 Map<String, String> headersCopy = currentHeaders != null ? new HashMap<>(currentHeaders) : null;
                 if (mMediaSource instanceof com.google.android.exoplayer2.source.hls.HlsMediaSource) {
-                    mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, headersCopy);
+                    mMediaSource = mMediaSourceHelper.getRecoveryHlsMediaSource(currentPlayPath, headersCopy);
                 } else {
                     mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath, headersCopy);
                 }
@@ -124,6 +139,7 @@ public class ExoPlayer extends ExoMediaPlayer {
             mInternalPlayer.setPlayWhenReady(true);
             bufferingPosition = position;
             bufferingBufferedPosition = position;
+            bufferingReadBytes = 0;
             if (bufferingHandler != null) {
                 bufferingHandler.removeCallbacks(bufferingTimeout);
                 bufferingHandler.postDelayed(bufferingTimeout, BUFFERING_TIMEOUT_MS + 5_000L);
@@ -238,14 +254,24 @@ public class ExoPlayer extends ExoMediaPlayer {
         return audioGain;
     }
 
+    @Override
+    public synchronized void onPlaybackParametersChanged(com.google.android.exoplayer2.PlaybackParameters params) {
+        audioPlaybackSpeed = params.speed;
+        for (xyz.doikki.videoplayer.exo.AudioGainProcessor processor : audioGainProcessors) {
+            processor.setPlaybackSpeed(audioPlaybackSpeed);
+        }
+    }
+
     private synchronized void registerAudioGainProcessor(
             xyz.doikki.videoplayer.exo.AudioGainProcessor processor) {
+        processor.setPlaybackSpeed(audioPlaybackSpeed);
         processor.setMode(audioProcessingMode);
         audioGainProcessors.add(processor);
     }
 
 
     private synchronized void clearAudioGainProcessors() {
+        audioPlaybackSpeed = 1f;
         audioGainProcessors.clear();
     }
 
@@ -374,7 +400,12 @@ public class ExoPlayer extends ExoMediaPlayer {
     private void scheduleBufferingCheck() {
         if (bufferingHandler == null) return;
         bufferingHandler.removeCallbacks(bufferingTimeout);
-        if (!shouldCheckBuffering()) return;
+        if (!shouldCheckBuffering()) {
+            bufferingSpeedDeferrals = 0;
+            return;
+        }
+        HlsReadProgress reads = hlsReadProgress();
+        bufferingReadBytes = reads == null ? 0L : reads.bytes();
         bufferingPosition = mInternalPlayer.getCurrentPosition();
         // READY 可能只短暂出现，必须在 READY 之后实际推进进度，才重置恢复次数。
         if (bufferingRecoveryAttempted && bufferingRecoveryReadyPosition != C.TIME_UNSET

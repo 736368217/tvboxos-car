@@ -131,7 +131,16 @@ public final class ExoMediaSourceHelper {
         return getMediaSource(uri, headers, false, C.TYPE_HLS);
     }
 
+    public MediaSource getRecoveryHlsMediaSource(String uri, Map<String, String> headers) {
+        return getMediaSource(uri, headers, false, C.TYPE_HLS, true);
+    }
+
     private MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int contentType) {
+        return getMediaSource(uri, headers, isCache, contentType, false);
+    }
+
+    private MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache,
+                                      int contentType, boolean recovery) {
         Uri contentUri = Uri.parse(uri);
         if ("rtmp".equals(contentUri.getScheme())) {
             return new ProgressiveMediaSource.Factory(new RtmpDataSourceFactory(null))
@@ -142,11 +151,14 @@ public final class ExoMediaSourceHelper {
         closeActivePrefetch();
         OkHttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
         DataSource.Factory baseUpstreamFactory = httpFactory;
+        HlsReadProgress progress = null;
         if (contentType == C.TYPE_HLS && isHttpScheme(contentUri)) {
             HlsPrefetchEngine engine = new HlsPrefetchEngine(
                     getOrCreatePrefetchClient(),
                     bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes),
                     msg -> Log.i("HlsPrefetch", msg));
+            if (recovery) engine.prioritizeRecoverySegment();
+            progress = engine.readProgress();
             engine.setNetworkStallListener(this::onNetworkFailure);
             synchronized (mPrefetchLock) {
                 if (mActivePrefetchEngine != null) {
@@ -172,7 +184,7 @@ public final class ExoMediaSourceHelper {
                 return new HlsMediaSource.Factory(factory)
                         .setExtractorFactory(new ResyncHlsExtractorFactory())
                         .setLoadErrorHandlingPolicy(new HlsErrorHandlingPolicy())  // 切片快速重试并兼容TS同步异常，保留默认回退
-                        .createMediaSource(MediaItem.fromUri(contentUri));
+                        .createMediaSource(new MediaItem.Builder().setUri(contentUri).setTag(progress).build());
             default:
             case C.TYPE_OTHER:
                 return new ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));

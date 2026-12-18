@@ -24,6 +24,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import xyz.doikki.videoplayer.exo.SmartMediaDns.SiteAttempt;
 
 public class Connect {
 
@@ -67,7 +68,8 @@ public class Connect {
         } else if (req.getMethod().equalsIgnoreCase("header")) {
             return new Request.Builder().url(url).tag("js_okhttp_tag").headers(headers).head().build();
         } else {
-            return new Request.Builder().url(url).tag("js_okhttp_tag").headers(headers).get().build();
+            return new Request.Builder().url(url).tag("js_okhttp_tag")
+                    .tag(SiteAttempt.class, new SiteAttempt()).headers(headers).get().build();
         }
     }
 

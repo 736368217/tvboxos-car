@@ -192,7 +192,9 @@ public final class HlsPrefetchDataSource extends BaseDataSource {
         if (length == 0) return 0;
 
         if (usingUpstream) {
-            return upstream.read(buffer, offset, length);
+            int count = upstream.read(buffer, offset, length);
+            engine.readProgress().record(count);
+            return count;
         }
 
         if (playlistBytes != null) {
@@ -218,6 +220,7 @@ public final class HlsPrefetchDataSource extends BaseDataSource {
                 return C.RESULT_END_OF_INPUT;
             }
             segmentReadPos += n;
+            engine.readProgress().record(n);
             if (segmentRemaining != C.LENGTH_UNSET) {
                 segmentRemaining -= n;
             }

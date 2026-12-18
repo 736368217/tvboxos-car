@@ -344,6 +344,13 @@ public final class HlsPrefetchEngine {
     private volatile NetworkStallListener networkStallListener;
 
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final HlsReadProgress readProgress = new HlsReadProgress();
+    private volatile boolean recoveryFirst;
+
+    HlsReadProgress readProgress() { return readProgress; }
+
+    /** Called once before registration, for a same-position stall reload only. */
+    void prioritizeRecoverySegment() { recoveryFirst = true; }
     private final AtomicInteger inFlightWorkers = new AtomicInteger(0);
     private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
     private final AtomicLong cachedBytes = new AtomicLong(0L);
@@ -426,8 +433,9 @@ public final class HlsPrefetchEngine {
         this.currentIndex.set(0);
 
         log("attach segments=" + parsed.size() + " window=" + windowAhead
-                + " workers=" + maxWorkers + " capMB=" + (maxCacheBytes / (1024 * 1024)));
-        if (wasEmpty) {
+                + " workers=" + maxWorkers + " capMB=" + (maxCacheBytes / (1024 * 1024))
+                + " recoveryFirst=" + recoveryFirst);
+        if (wasEmpty && !recoveryFirst) {
             // Prefetch only the first 2 segments on initial attach so resumed seeks (e.g. idx=183)
             // do not waste 6 workers downloading 0000.ts..0005.ts before the first seek arrives.
             scheduleWindow(0, Math.min(INITIAL_ATTACH_PREFETCH, windowAhead));
@@ -511,7 +519,10 @@ public final class HlsPrefetchEngine {
     /** Called periodically while ExoPlayer is blocked waiting on the current segment. */
     public void maybeHedge(SegmentEntry entry) {
         if (entry == null || closed.get() || isCircuitOpen()) return;
-        if (!entry.shouldLaunchHedge(monotonicNowMs(), hedgeAfterMs, hedgeStallMs, hedgeMinBps)) {
+        // In recovery, don't split a working slow connection's bandwidth with a second
+        // download of the whole chunk. Still allow a hedge if the primary actually stalls.
+        if (!entry.shouldLaunchHedge(monotonicNowMs(), hedgeAfterMs, hedgeStallMs,
+                recoveryFirst ? 0L : hedgeMinBps)) {
             return;
         }
         try {
@@ -565,7 +576,7 @@ public final class HlsPrefetchEngine {
     }
 
     private void scheduleWindow(int anchorIdx, int aheadCount) {
-        if (closed.get() || isCircuitOpen()) return;
+        if (closed.get() || isCircuitOpen() || recoveryFirst) return;
         List<String> list = this.segments;
         if (list.isEmpty()) return;
         int end = Math.min(list.size() - 1, anchorIdx + Math.max(0, aheadCount));
@@ -635,6 +646,7 @@ public final class HlsPrefetchEngine {
                         inFlightWorkers.decrementAndGet();
                     }
                     if (!closed.get()) {
+                        finishRecoveryIfReady(created);
                         int cur = currentIndex.get();
                         if (cur >= 0) {
                             scheduleWindow(cur);
@@ -651,6 +663,14 @@ public final class HlsPrefetchEngine {
             return null;
         }
         return created;
+    }
+
+    private void finishRecoveryIfReady(SegmentEntry entry) {
+        if (recoveryFirst && entry.isCompleted() && currentIndex.get() == entry.index
+                && cacheByIndex.get(entry.index) == entry) {
+            recoveryFirst = false;
+            log("recovery segment ready idx=" + entry.index + " bytes=" + entry.getWritten());
+        }
     }
 
     private void recordConsecutiveFailure(String url) {
@@ -788,6 +808,7 @@ public final class HlsPrefetchEngine {
                     int delta = entry.claimMemoryDelta();
                     cachedBytes.addAndGet(delta);
                     statHedgeWins.incrementAndGet();
+                    finishRecoveryIfReady(entry);
                     log("hedge won idx=" + entry.index + " bytes=" + total);
                 }
             }
