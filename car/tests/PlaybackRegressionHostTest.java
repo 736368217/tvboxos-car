@@ -43,9 +43,12 @@ public final class PlaybackRegressionHostTest {
 
         // 3. 历史记录与播放器必须用同一个 sourceKey。
         String jump = slice(detail, "private void jumpToPlay()", "private void updatePreviewVodInfo()");
+        String helper = slice(detail, "private String currentPlaySourceKey()", "private void jumpToPlay()");
         check(!jump.contains("insertVod(firstsourceKey"),
                 "history must not be written with firstsourceKey while the player gets sourceKey");
-        check(jump.contains("String playKey = TextUtils.isEmpty(sourceKey) ? firstsourceKey : sourceKey;"),
+        check(jump.contains("String playKey = TextUtils.isEmpty(sourceKey) ? firstsourceKey : sourceKey;")
+                        || (jump.contains("String playKey = currentPlaySourceKey();")
+                                && helper.contains("TextUtils.isEmpty(sourceKey) ? firstsourceKey : sourceKey")),
                 "history and player must share one resolved sourceKey");
         check(jump.contains("insertVod(playKey, vodInfo)"),
                 "history must be written with the resolved key");

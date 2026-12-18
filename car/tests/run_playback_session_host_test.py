@@ -33,6 +33,7 @@ public class SharedPreferences {
   public Editor putInt(String k,int v){pending.put(k,v);return this;}
   public Editor putString(String k,String v){pending.put(k,v);return this;}
   public void apply(){values.putAll(pending);}
+  public boolean commit(){values.putAll(pending);return true;}
  }
 }''',
  'android/text/TextUtils.java': '''package android.text;
@@ -46,6 +47,7 @@ public class PlaybackSnapshot {
  public static long position;
  public static void save(Context c,VodInfo i,String s,long p,long d){position=p;}
  public static void clear(Context c){position=0;}
+ public static void clearSync(Context c){position=0;}
 }''',
  'PlaybackSessionLifecycleHostTest.java': '''import android.content.Context;
 import com.github.tvbox.osc.bean.VodInfo;

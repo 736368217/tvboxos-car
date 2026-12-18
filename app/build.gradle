@@ -7,8 +7,8 @@ android {
         applicationId 'com.github.tvbox.osc.jun'
         targetSdkVersion 28
         // 命名规则：<上游白盒基准版本>-car.7-<我方迭代号>
-        versionCode 89
-        versionName '3.1.0-car.7-r117'
+        versionCode 90
+        versionName '3.1.0-car.7-r118'
         // r99: public latest/date/record JSON log indexes plus raw gzip download links; EXO-only r98 behavior retained.
         // 诊断上传令牌只在构建机上从 car/ci/upload-token.txt 注入，仓库与源码里不含明文。
         def uploadTokenFile = rootProject.file('car/ci/upload-token.txt')

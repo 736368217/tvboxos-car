@@ -232,6 +232,7 @@ public class VodController extends BaseController {
     private String mCurrentLineName = "";
     private int mAudioTrackCount = 0;
     private int mVideoTrackCount = 0;
+    private static final long STALL_SWITCH_LINE_DELAY_MS = 10_000L;
     private boolean mIsBufferingState = false;
     private long mBufferingStartMs = 0L;
     private int mSeekStartPosition = 0;
@@ -320,8 +321,7 @@ public class VodController extends BaseController {
                 }
                 if (mStallSwitchLineBtn != null) {
                     long stalledMs = mBufferingStartMs > 0L ? (SystemClock.elapsedRealtime() - mBufferingStartMs) : 0L;
-                    boolean showSwitchLine = mLineCount > 1
-                            && (stalledMs >= 4000L || (stalledMs >= 1500L && mSpeed < 50L * 1024L));
+                    boolean showSwitchLine = mLineCount > 1 && stalledMs >= STALL_SWITCH_LINE_DELAY_MS;
                     mStallSwitchLineBtn.setVisibility(showSwitchLine ? VISIBLE : GONE);
                 }
             }
@@ -2080,6 +2080,7 @@ public class VodController extends BaseController {
         if (!mIsBufferingState) {
             mIsBufferingState = true;
             mBufferingStartMs = SystemClock.elapsedRealtime();
+            if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
         }
         if (previewMode) {
             if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
