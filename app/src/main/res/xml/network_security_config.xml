@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">dl.736.de5.net</domain>
+        <domain includeSubdomains="false">github.com</domain>
+        <domain includeSubdomains="false">raw.githubusercontent.com</domain>
+        <domain includeSubdomains="false">api.github.com</domain>
+    </domain-config>
 </network-security-config>

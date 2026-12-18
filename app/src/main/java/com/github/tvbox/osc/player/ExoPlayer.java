@@ -114,9 +114,9 @@ public class ExoPlayer extends ExoMediaPlayer {
             if (currentPlayPath != null) {
                 Map<String, String> headersCopy = currentHeaders != null ? new HashMap<>(currentHeaders) : null;
                 if (mMediaSource instanceof com.google.android.exoplayer2.source.hls.HlsMediaSource) {
-                    mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, headersCopy);
+                    mMediaSource = mMediaSourceHelper.getHlsMediaSource(ExoPlayer.this, currentPlayPath, headersCopy);
                 } else {
-                    mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath, headersCopy);
+                    mMediaSource = mMediaSourceHelper.getMediaSource(ExoPlayer.this, currentPlayPath, headersCopy);
                 }
             }
             mInternalPlayer.setMediaSource(mMediaSource, position);

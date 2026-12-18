@@ -107,6 +107,17 @@ public class ImgUtil {
         }
     }
 
+    private static boolean isPngOrAlphaImage(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("data:image/png")) return true;
+        int at = lower.indexOf('@');
+        if (at >= 0) lower = lower.substring(0, at);
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        return lower.endsWith(".png");
+    }
+
     public static boolean isBase64Image(String picUrl) {
         return picUrl != null && picUrl.startsWith("data:image");
     }
@@ -185,8 +196,9 @@ public class ImgUtil {
         // 若 ImageView 已在硬件圆角容器 RoundedPosterLayout 中，免去 Glide CPU 像素级 RoundedCorners 重绘，
         // 并允许 RGB_565 解码（显存减半、列表滑动更流畅）。
         boolean hwClipped = view.getParent() instanceof com.github.tvbox.osc.ui.tv.widget.RoundedPosterLayout;
+        boolean useRgb565 = hwClipped && !isPngOrAlphaImage(url);
         RequestOptions options = new RequestOptions()
-                .format(hwClipped ? DecodeFormat.PREFER_RGB_565 : DecodeFormat.PREFER_ARGB_8888)
+                .format(useRgb565 ? DecodeFormat.PREFER_RGB_565 : DecodeFormat.PREFER_ARGB_8888)
                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
                 .dontAnimate();
         if (hwClipped) {

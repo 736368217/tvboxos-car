@@ -60,7 +60,7 @@ public final class SystemUsage {
     }
 
     /** 整机 CPU 占用率 0-100；首次调用没有基准时返回 -1。 */
-    public static int cpuPercent() {
+    public static synchronized int cpuPercent() {
         long total = 0L;
         long idle = 0L;
         BufferedReader reader = null;
@@ -118,7 +118,7 @@ public final class SystemUsage {
     private static long lastAppWallMs = -1L;
 
     /** 本进程 CPU 占用 0-100（相对全部核心，按真实采样间隔归一化）；首次调用无基准返回 -1。 */
-    public static int appCpuPercent() {
+    public static synchronized int appCpuPercent() {
         try {
             long nowCpu = android.os.Process.getElapsedCpuTime();
             long nowWall = android.os.SystemClock.elapsedRealtime();

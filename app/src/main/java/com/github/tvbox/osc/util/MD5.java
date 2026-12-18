@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -48,7 +49,8 @@ public class MD5 {
      * @return md5值
      */
     public static String encode(String res) {
-        byte[] strTemp = res.getBytes();
+        if (res == null) return null;
+        byte[] strTemp = res.getBytes(StandardCharsets.UTF_8);
         return encode(strTemp);
     }
 
@@ -102,11 +104,7 @@ public class MD5 {
             Log.e("MD5", "echo-参数strSource不能为空");
             return null;
         }
-        char[] charArray = inStr.toCharArray();
-        byte[] byteArray = new byte[charArray.length];
-
-        for (int i = 0; i < charArray.length; i++)
-            byteArray[i] = (byte) charArray[i];
+        byte[] byteArray = inStr.getBytes(StandardCharsets.UTF_8);
         byte[] md5Bytes = digest.digest(byteArray);
         StringBuilder hexValue = new StringBuilder();
         for (byte md5Byte : md5Bytes) {

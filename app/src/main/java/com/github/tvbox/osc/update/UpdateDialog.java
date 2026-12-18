@@ -300,7 +300,10 @@ public class UpdateDialog extends BaseDialog {
         downloading = true;
         applyStateDownloading();
         ensureShown();
-        task = AppUpdate.download(getContext(), info, new WeakDownloadCallback(this));
+        WeakDownloadCallback callback = new WeakDownloadCallback(this);
+        AppUpdate.Task started = AppUpdate.download(getContext(), info, callback);
+        task = started;
+        callback.bind(started);
     }
 
     private void installDownloaded() {
@@ -425,15 +428,27 @@ public class UpdateDialog extends BaseDialog {
 
     private static final class WeakDownloadCallback implements AppUpdate.DownloadCallback {
         private final WeakReference<UpdateDialog> selfRef;
+        private volatile AppUpdate.Task expectedTask;
 
         WeakDownloadCallback(UpdateDialog dialog) {
             this.selfRef = new WeakReference<>(dialog);
         }
 
+        void bind(AppUpdate.Task task) {
+            this.expectedTask = task;
+        }
+
+        private UpdateDialog activeDialog() {
+            UpdateDialog self = selfRef.get();
+            if (self == null || self.dismissed) return null;
+            if (expectedTask != null && self.task != expectedTask) return null;
+            return self;
+        }
+
         @Override
         public void onProgress(long bytes, long total) {
-            UpdateDialog self = selfRef.get();
-            if (self == null || self.dismissed) return;
+            UpdateDialog self = activeDialog();
+            if (self == null) return;
             int permille = total > 0 ? (int) Math.min(1000L, bytes * 1000L / total) : 0;
             self.progress.setProgress(permille);
             self.tvPercent.setText(permille / 10 + "%");
@@ -442,8 +457,8 @@ public class UpdateDialog extends BaseDialog {
 
         @Override
         public void onDone(File apk) {
-            UpdateDialog self = selfRef.get();
-            if (self == null || self.dismissed) return;
+            UpdateDialog self = activeDialog();
+            if (self == null) return;
             self.downloaded = apk;
             self.downloading = false;
             self.progress.setProgress(1000);
@@ -453,8 +468,8 @@ public class UpdateDialog extends BaseDialog {
 
         @Override
         public void onError(String message) {
-            UpdateDialog self = selfRef.get();
-            if (self == null || self.dismissed) return;
+            UpdateDialog self = activeDialog();
+            if (self == null) return;
             self.downloading = false;
             self.applyStateError(message);
         }

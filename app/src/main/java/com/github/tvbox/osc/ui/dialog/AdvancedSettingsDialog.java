@@ -173,7 +173,10 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                     owner.runOnUiThread(() -> {
                         if (zip != null && zip.isFile()) {
                             String hint = "已导出 " + (zip.length() / 1024) + "KB：" + zip.getName();
-                            if (lan != null && !lan.isEmpty()) hint += "\n局域网下载：" + lan + "/diag.zip";
+                            if (lan != null && !lan.isEmpty()) {
+                                hint += "\n局域网下载：" + lan + "diag.zip"
+                                        + "\nX-Diag-Token: " + com.github.tvbox.osc.server.RemoteServer.getDiagSessionToken();
+                            }
                             Toast.makeText(getContext(), hint, Toast.LENGTH_LONG).show();
                         } else {
                             Toast.makeText(getContext(), "导出失败：暂无可用日志", Toast.LENGTH_SHORT).show();

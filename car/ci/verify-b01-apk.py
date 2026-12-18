@@ -19,7 +19,16 @@ def main():
     badging = result.stdout.decode('utf-8', errors='replace')
     assert "package: name='com.github.tvbox.osc.jun'" in badging, 'Wrong package'
     assert "sdkVersion:'32'" in badging, 'B01 minSdk must be API 32'
+    assert 'application-debuggable' not in badging, 'Release APK must not be debuggable'
     assert not re.search(r'^uses-(?:implied-)?feature:', badging, re.M), 'Unexpected required hardware feature'
+    xmltree_res = subprocess.run([str(args.aapt2), 'dump', 'xmltree', str(args.apk), '--file', 'AndroidManifest.xml'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=30)
+    manifest_tree = xmltree_res.stdout.decode('utf-8', errors='replace')
+    backup_match = re.search(r'android:allowBackup\([^)]*\)=\(type 0x12\)(0x[0-9a-fA-F]+)', manifest_tree)
+    if backup_match:
+        assert backup_match.group(1) == '0x0', 'Release APK must set android:allowBackup=false'
+    else:
+        assert 'android:allowBackup=true' not in manifest_tree, 'Release APK must set android:allowBackup=false'
     with zipfile.ZipFile(args.apk) as apk:
         # Android ZIP names use UTF-8 bytes even when the UTF-8 flag is absent.
         names = []

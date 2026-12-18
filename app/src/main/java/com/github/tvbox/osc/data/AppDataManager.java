@@ -177,22 +177,24 @@ public class AppDataManager {
                 dbInstance.close();
             }
             dbInstance = null;
+            File db = App.getInstance().getDatabasePath(dbPath());
+            if (db.exists()) {
+                db.delete();
+            }
+            File wal = new File(db.getPath() + "-wal");
+            if (wal.exists()) {
+                wal.delete();
+            }
+            File shm = new File(db.getPath() + "-shm");
+            if (shm.exists()) {
+                shm.delete();
+            }
+            File parent = db.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            FileUtils.copyFile(path, db);
+            return true;
         }
-        File db = App.getInstance().getDatabasePath(dbPath());
-        if (db.exists()) {
-            db.delete();
-        }
-        File wal = new File(db.getPath() + "-wal");
-        if (wal.exists()) {
-            wal.delete();
-        }
-        File shm = new File(db.getPath() + "-shm");
-        if (shm.exists()) {
-            shm.delete();
-        }
-        if (!db.getParentFile().exists())
-            db.getParentFile().mkdirs();
-        FileUtils.copyFile(path, db);
-        return true;
     }
 }

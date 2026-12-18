@@ -5,6 +5,7 @@ import com.google.android.exoplayer2.audio.BaseAudioProcessor;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
 import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 
@@ -93,6 +94,45 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
             int blockSamples = Math.max(1, inputAudioFormat.sampleRate / 100) * inputAudioFormat.channelCount;
             if (scratch.length < blockSamples) scratch = new float[blockSamples];
         }
+    }
+
+    @Override protected void onQueueEndOfStream() {
+        if (inputAudioFormat == AudioFormat.NOT_SET || applied == null
+                || applied.mode != Mode.CAR_DIALOGUE_V8 || queueCalls == 0) {
+            return;
+        }
+        int rate = inputAudioFormat.sampleRate;
+        int channels = inputAudioFormat.channelCount;
+        int bytesPerFrame = inputAudioFormat.bytesPerFrame;
+        if (rate <= 0 || channels <= 0 || bytesPerFrame <= 0) return;
+        int tailFrames = Math.max(1, rate * 15 / 1000);
+        int bytes = tailFrames * bytesPerFrame;
+        if (bytes <= 0) return;
+        int blockFrames = Math.max(1, rate / 100);
+        int blockSamples = blockFrames * channels;
+        if (scratch.length < blockSamples) scratch = new float[blockSamples];
+        boolean floats = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT;
+        float userGain = getGain();
+        float cabinNoiseFloorDb = latestCabinNoiseFloorDb();
+        ByteBuffer output = replaceOutputBuffer(bytes).order(ByteOrder.nativeOrder());
+        int remaining = tailFrames;
+        while (remaining > 0) {
+            int count = Math.min(remaining, blockFrames);
+            int samples = count * channels;
+            Arrays.fill(scratch, 0, samples, 0f);
+            dynamics.process(scratch, count, channels, rate, Mode.CAR_DIALOGUE_V8, userGain, cabinNoiseFloorDb);
+            for (int i = 0; i < samples; i++) {
+                float value = scratch[i];
+                if (floats) {
+                    output.putFloat(value);
+                } else {
+                    int quantized = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(value * PCM16_SCALE)));
+                    output.putShort((short) quantized);
+                }
+            }
+            remaining -= count;
+        }
+        output.flip();
     }
 
     @Override protected void onReset() {

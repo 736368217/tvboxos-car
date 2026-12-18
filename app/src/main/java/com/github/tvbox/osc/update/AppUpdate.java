@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -821,16 +822,27 @@ public final class AppUpdate {
             byte[] buffer = new byte[8 * 1024];
             int total = 0;
             int first = -1;
+            int second = -1;
+            boolean headerChecked = false;
             int read;
             while (total < PROBE_BYTES && (read = body.byteStream().read(buffer)) > 0) {
-                if (total == 0) {
-                    first = buffer[0] & 0xFF;
-                    int second = read > 1 ? buffer[1] & 0xFF : -1;
-                    if (first != 'P' || second != 'K') return null;
+                if (!headerChecked) {
+                    if (total == 0) {
+                        first = buffer[0] & 0xFF;
+                        if (read > 1) {
+                            second = buffer[1] & 0xFF;
+                        }
+                    } else if (total == 1) {
+                        second = buffer[0] & 0xFF;
+                    }
+                    if (total + read >= 2) {
+                        headerChecked = true;
+                        if (first != 'P' || second != 'K') return null;
+                    }
                 }
                 total += read;
             }
-            if (total <= 0) return null;
+            if (!headerChecked || total <= 0) return null;
             long elapsed = Math.max(1L, System.currentTimeMillis() - started);
             int kbps = (int) (total * 1000L / elapsed / 1024L);
             return new int[]{(int) elapsed, kbps};
@@ -1080,24 +1092,34 @@ public final class AppUpdate {
         File dir = context.getExternalFilesDir("apk");
         if (dir == null) dir = new File(context.getCacheDir(), "apk");
         if (!dir.exists() && !dir.mkdirs()) Log.w(TAG, "无法创建下载目录 " + dir);
-        String name = info.apkName != null ? info.apkName : ("TVBox-" + info.tag + ".apk");
-        if (!name.toLowerCase(Locale.ROOT).endsWith(".apk")) name = name + ".apk";
-        return new File(dir, name);
+        String rawName = info.apkName != null ? info.apkName : ("TVBox-" + info.tag + ".apk");
+        String baseName = new File(rawName).getName();
+        String sanitized = baseName.replaceAll("[^A-Za-z0-9._-]", "_");
+        while (sanitized.startsWith(".")) sanitized = sanitized.substring(1);
+        if (sanitized.isEmpty() || ".".equals(sanitized) || "..".equals(sanitized) || sanitized.contains("..")) {
+            sanitized = "TVBox-update.apk";
+        }
+        if (!sanitized.toLowerCase(Locale.ROOT).endsWith(".apk")) sanitized = sanitized + ".apk";
+        return new File(dir, sanitized);
     }
 
     // ---------------- 校验 ----------------
 
     /** 返回 null 表示可以安装；否则返回给用户看的原因。 */
+    @SuppressWarnings("deprecation")
     public static String verify(Context context, File apk) {
         PackageManager pm = context.getPackageManager();
-        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+        int sigFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), sigFlags);
         if (archive == null) return "安装包无法解析，已删除下载文件";
         if (!context.getPackageName().equals(archive.packageName)) {
             return "安装包包名不匹配（" + archive.packageName + "），已删除";
         }
         PackageInfo installed;
         try {
-            installed = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+            installed = pm.getPackageInfo(context.getPackageName(), sigFlags);
         } catch (PackageManager.NameNotFoundException error) {
             return "读取当前安装信息失败";
         }
@@ -1105,14 +1127,42 @@ public final class AppUpdate {
             return "安装包版本（" + archive.versionCode + "）不高于当前版本（"
                     + installed.versionCode + "），已删除";
         }
-        String archiveSign = signatureDigest(archive.signatures);
-        String installedSign = signatureDigest(installed.signatures);
+        Signature[] archiveSigs = extractSignatures(archive);
+        if ((archiveSigs == null || archiveSigs.length == 0) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageInfo legacyArchive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+            archiveSigs = legacyArchive != null ? legacyArchive.signatures : null;
+        }
+        Signature[] installedSigs = extractSignatures(installed);
+        if ((installedSigs == null || installedSigs.length == 0) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                PackageInfo legacyInstalled = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+                installedSigs = legacyInstalled != null ? legacyInstalled.signatures : null;
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+        }
+        String archiveSign = signatureDigest(archiveSigs);
+        String installedSign = signatureDigest(installedSigs);
         if (archiveSign == null || !archiveSign.equals(installedSign)) {
             return "安装包签名与当前应用不一致，无法覆盖安装，已删除";
         }
         Log.i(TAG, "verify ok package=" + archive.packageName + " versionCode=" + archive.versionCode
                 + " sig=" + shortDigest(archiveSign));
         return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] extractSignatures(PackageInfo info) {
+        if (info == null) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SigningInfo signingInfo = info.signingInfo;
+            if (signingInfo != null) {
+                Signature[] signers = signingInfo.getApkContentsSigners();
+                if (signers != null && signers.length > 0) {
+                    return signers;
+                }
+            }
+        }
+        return info.signatures;
     }
 
     private static String signatureDigest(Signature[] signatures) {

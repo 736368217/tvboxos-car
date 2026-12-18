@@ -41,8 +41,9 @@ public class FileUtils {
         if (parent != null && !parent.exists()) {
             parent.mkdirs();
         }
-        File tmp = new File(dst.getPath() + ".tmp");
+        File tmp = null;
         try {
+            tmp = File.createTempFile(dst.getName() + ".", ".tmp", parent);
             try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(tmp))) {
                 bos.write(data);
                 bos.flush();
@@ -56,7 +57,7 @@ public class FileUtils {
             tmp.delete();
         } catch (IOException e) {
             e.printStackTrace();
-            if (tmp.exists()) {
+            if (tmp != null && tmp.exists()) {
                 tmp.delete();
             }
         }
@@ -172,6 +173,7 @@ public class FileUtils {
             for(File one : files) {
                 deleteFile(one);
             }
+            if (file.canWrite()) file.delete();
         }
         return;
     }
@@ -213,12 +215,10 @@ public class FileUtils {
     }
 
     public static String read(String path) {
-        try {
-            BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(getLocal(path))));
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(getLocal(path))))) {
             StringBuilder sb = new StringBuilder();
             String text;
             while ((text = br.readLine()) != null) sb.append(text).append("\n");
-            br.close();
             return sb.toString();
         } catch (Exception e) {
             return "";

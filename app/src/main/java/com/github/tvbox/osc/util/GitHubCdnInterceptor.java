@@ -221,10 +221,11 @@ public final class GitHubCdnInterceptor implements Interceptor {
                 X509Certificate[] certificates = peers.toArray(new X509Certificate[0]);
                 for (X509Certificate certificate : certificates) certificate.checkValidity();
                 StrictTrust.MANAGER.checkServerTrusted(certificates, certificates[0].getPublicKey().getAlgorithm());
+                if (!(chain.connection().socket() instanceof javax.net.ssl.SSLSocket)) {
+                    throw new SSLPeerUnverifiedException("Non-SSL CDN socket");
+                }
                 if (!StrictTrust.CLIENT.hostnameVerifier().verify(url.host(),
-                        chain.connection().socket() instanceof javax.net.ssl.SSLSocket
-                                ? ((javax.net.ssl.SSLSocket) chain.connection().socket()).getSession()
-                                : null)) {
+                        ((javax.net.ssl.SSLSocket) chain.connection().socket()).getSession())) {
                     throw new SSLPeerUnverifiedException("CDN hostname mismatch");
                 }
             } catch (CertificateException invalid) {

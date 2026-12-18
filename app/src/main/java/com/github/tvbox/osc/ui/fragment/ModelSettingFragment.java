@@ -103,6 +103,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private ApiDialog apiDialog;
     private boolean selectLocalLive;
     private final Handler mainHandler = new Handler(android.os.Looper.getMainLooper());
+    private static final Handler EXIT_HANDLER = new Handler(android.os.Looper.getMainLooper());
 
     public static ModelSettingFragment newInstance() {
         return new ModelSettingFragment().setArguments();
@@ -854,7 +855,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         } catch (Throwable ignored) {
         }
-        mainHandler.postDelayed(() -> {
+        EXIT_HANDLER.postDelayed(() -> {
             android.os.Process.killProcess(android.os.Process.myPid());
             System.exit(0);
         }, 120);
@@ -989,8 +990,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
             return;
         }
         final Uri uri = data.getData();
+        final android.content.Context appCtx = requireContext().getApplicationContext();
         new Thread(() -> {
-            final String api = localConfigToApi(uri);
+            final String api = localConfigToApi(appCtx, uri);
             mainHandler.post(() -> {
                 if (!isAdded() || getActivity() == null) return;
                 if (api == null || api.isEmpty()) {
@@ -1004,10 +1006,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
         }, "local-config-copy").start();
     }
 
-    private String localConfigToApi(Uri uri) {
-        String path = getPathFromUri(uri);
+    private String localConfigToApi(android.content.Context ctx, Uri uri) {
+        String path = getPathFromUri(ctx, uri);
         if (path == null || path.isEmpty()) {
-            path = copyUriToLocalConfig(uri);
+            path = copyUriToLocalConfig(ctx, uri);
         }
         if (path == null || path.isEmpty()) {
             return "";
@@ -1016,19 +1018,19 @@ public class ModelSettingFragment extends BaseLazyFragment {
         if (path.startsWith(storageRoot)) {
             return "clan://localhost/" + path.substring(storageRoot.length()).replaceFirst("^/+", "");
         }
-        path = copyUriToLocalConfig(uri);
+        path = copyUriToLocalConfig(ctx, uri);
         if (path != null && path.startsWith(storageRoot)) {
             return "clan://localhost/" + path.substring(storageRoot.length()).replaceFirst("^/+", "");
         }
         return "";
     }
 
-    private String getPathFromUri(Uri uri) {
+    private String getPathFromUri(android.content.Context ctx, Uri uri) {
         try {
             if ("file".equalsIgnoreCase(uri.getScheme())) {
                 return uri.getPath();
             }
-            if (DocumentsContract.isDocumentUri(mContext, uri)) {
+            if (DocumentsContract.isDocumentUri(ctx, uri)) {
                 String docId = DocumentsContract.getDocumentId(uri);
                 if ("com.android.externalstorage.documents".equals(uri.getAuthority())) {
                     String[] split = docId.split(":");
@@ -1045,15 +1047,15 @@ public class ModelSettingFragment extends BaseLazyFragment {
         return null;
     }
 
-    private String copyUriToLocalConfig(Uri uri) {
+    private String copyUriToLocalConfig(android.content.Context ctx, Uri uri) {
         InputStream input = null;
         FileOutputStream output = null;
         try {
-            input = mContext.getContentResolver().openInputStream(uri);
+            input = ctx.getContentResolver().openInputStream(uri);
             if (input == null) return "";
             File dir = new File(FileUtils.getExternalCachePath(), "config");
             if (!dir.exists()) dir.mkdirs();
-            File file = new File(dir, getDisplayName(uri));
+            File file = new File(dir, getDisplayName(ctx, uri));
             output = new FileOutputStream(file);
             byte[] buffer = new byte[8192];
             int length;
@@ -1076,17 +1078,25 @@ public class ModelSettingFragment extends BaseLazyFragment {
         }
     }
 
-    private String getDisplayName(Uri uri) {
+    private String getDisplayName(android.content.Context ctx, Uri uri) {
         String name = "local_config.json";
         Cursor cursor = null;
         try {
-            cursor = mContext.getContentResolver().query(uri, null, null, null, null);
+            cursor = ctx.getContentResolver().query(uri, null, null, null, null);
             if (cursor != null && cursor.moveToFirst()) {
                 int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 if (index >= 0) {
                     String displayName = cursor.getString(index);
-                    if (displayName != null && !displayName.isEmpty()) {
-                        name = displayName;
+                    if (displayName != null) {
+                        String sanitized = displayName.replace('\\', '/');
+                        int slash = sanitized.lastIndexOf('/');
+                        if (slash >= 0) {
+                            sanitized = sanitized.substring(slash + 1);
+                        }
+                        sanitized = sanitized.trim();
+                        if (!sanitized.isEmpty() && !".".equals(sanitized) && !"..".equals(sanitized)) {
+                            name = sanitized;
+                        }
                     }
                 }
             }

@@ -28,6 +28,7 @@ public class HomeHotVodAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
     private String tvRateValue;
     /** 首页按可用空间算出来的卡片尺寸（px）；为 0 时回落到布局里的默认尺寸。 */
     private int cardWidthPx, cardHeightPx;
+    private boolean deleteMode = false;
 
     public HomeHotVodAdapter(ImgUtil.Style style, String tvRate) {
         super(R.layout.item_user_hot_vod, new ArrayList<>());
@@ -36,6 +37,16 @@ public class HomeHotVodAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
         }
         this.style = style;
         this.tvRateValue = tvRate;
+    }
+
+    public boolean isDeleteMode() {
+        return deleteMode;
+    }
+
+    public void setDeleteMode(boolean deleteMode) {
+        if (this.deleteMode == deleteMode) return;
+        this.deleteMode = deleteMode;
+        notifyDataSetChanged();
     }
 
     /** 卡片宽高比（宽/高），用于按可用高度反推宽度。 */
@@ -56,7 +67,7 @@ public class HomeHotVodAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
     @Override
     protected void convert(BaseViewHolder helper, Movie.Video item) {
         FrameLayout tvDel = helper.getView(R.id.delFrameLayout);
-        tvDel.setVisibility(HawkConfig.hotVodDelete ? View.VISIBLE : View.GONE);
+        tvDel.setVisibility(deleteMode ? View.VISIBLE : View.GONE);
 
         TextView tvRate = helper.getView(R.id.tvRate);
         String badgeText = tvRateValue;

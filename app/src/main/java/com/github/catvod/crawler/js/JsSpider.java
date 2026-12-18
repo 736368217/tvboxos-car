@@ -67,6 +67,7 @@ public class JsSpider extends Spider {
     private boolean cat;
     private byte[] emptyModuleBytecode;
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
+    private volatile Global global;
 
     public JsSpider(String key, String api, Class<?> cls) throws Exception {
         this.key = "J" + MD5.encode(key);
@@ -146,15 +147,18 @@ public class JsSpider extends Spider {
 //        return executor.submit((FunCall.call(jsObject, func, args))).get();
         if (destroyed.get() || jsObject == null) return null;
         try {
-            Object result = submit(() -> Async.run(jsObject, func, args).get()).get();
+            // Submit Async.run on executor to obtain Async.Result without blocking the single-threaded
+            // executor; await the result on the caller thread so async _http/setTimeout callbacks can run.
+            Async.Result asyncResult = submit(() -> Async.run(jsObject, func, args)).get();
+            Object result = asyncResult != null ? asyncResult.get() : null;
             // ESM 蜘蛛的方法返回值已在 JS 包装层序列化成 JSON 字符串；
             // 这里不再对 JSObject 调 stringify（QuickJS 包装层会死锁）。
             if (result != null && !(result instanceof String)) {
                 LOG.i("echo-call-nonstring " + func + " " + result.getClass().getSimpleName());
             }
             return result;
-        } catch (InterruptedException | ExecutionException e) {
-            LOG.i("Executor 提交或等待失败"+ e);
+        } catch (Exception e) {
+            LOG.i("Executor 提交或等待失败" + e);
             return null;
         }
     }
@@ -285,6 +289,9 @@ public class JsSpider extends Spider {
     @Override
     public void destroy() {
         if (!destroyed.compareAndSet(false, true)) return;
+        Global g = this.global;
+        this.global = null;
+        if (g != null) g.destroy();
         try {
             executor.submit(() -> {
                 try {
@@ -450,7 +457,8 @@ public class JsSpider extends Spider {
             }
         });
 
-        bind(ctx.getGlobalObject(), new Global(executor));
+        this.global = new Global(executor);
+        bind(ctx.getGlobalObject(), this.global);
 
         JSObject local = createObject();
         set(ctx.getGlobalObject(), "local", local);

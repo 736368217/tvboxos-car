@@ -187,6 +187,16 @@ public abstract class BaseController extends BaseVideoController implements Gest
         }
     }
 
+    protected boolean shouldShowLoadingSpinner() {
+        return true;
+    }
+
+    protected void setLoadingVisible(boolean visible) {
+        if (mLoading != null) {
+            mLoading.setVisibility(visible ? VISIBLE : GONE);
+        }
+    }
+
     @Override
     protected void onPlayStateChanged(int playState) {
         super.onPlayStateChanged(playState);
@@ -198,16 +208,16 @@ public abstract class BaseController extends BaseVideoController implements Gest
             case VideoView.STATE_BUFFERED:
             case VideoView.STATE_PLAYBACK_COMPLETED:
                 if (mPauseRoot != null) mPauseRoot.setVisibility(GONE);
-                if (mLoading != null) mLoading.setVisibility(GONE);
+                setLoadingVisible(false);
                 break;
             case VideoView.STATE_PAUSED:
                 if (mPauseRoot != null) mPauseRoot.setVisibility(VISIBLE);
-                if (mLoading != null) mLoading.setVisibility(GONE);
+                setLoadingVisible(false);
                 break;
             case VideoView.STATE_PREPARING:
             case VideoView.STATE_BUFFERING:
                 if (mPauseRoot != null) mPauseRoot.setVisibility(GONE);
-                if (mLoading != null) mLoading.setVisibility(VISIBLE);
+                setLoadingVisible(shouldShowLoadingSpinner());
                 break;
         }
     }

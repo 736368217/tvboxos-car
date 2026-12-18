@@ -183,6 +183,10 @@ class SettingSheetDialog extends BaseDialog {
         LinearLayout row = (LinearLayout) LayoutInflater.from(getContext())
                 .inflate(R.layout.item_dialog_setting_row, rows, false);
         TextView nameView = row.findViewById(R.id.name);
+        TextView descView = row.findViewById(R.id.description);
+        if (descView != null) {
+            descView.setVisibility(View.GONE);
+        }
         TextView valueView = row.findViewById(R.id.value);
         valueView.setVisibility(View.GONE);
         OptionRow optionRow = new OptionRow(row, nameView, name);
@@ -242,6 +246,14 @@ class SettingSheetDialog extends BaseDialog {
     private static final java.util.Map<Class<?>, java.lang.ref.WeakReference<SettingSheetDialog>> ACTIVE_SHEETS =
             new java.util.HashMap<>();
 
+    private void removeFromActiveSheets() {
+        Class<?> cls = getClass();
+        java.lang.ref.WeakReference<SettingSheetDialog> ref = ACTIVE_SHEETS.get(cls);
+        if (ref != null && ref.get() == this) {
+            ACTIVE_SHEETS.remove(cls);
+        }
+    }
+
     /**
      * 同一个设置类弹窗只允许存在一个同类实例，避免车机重复派发点击时叠出多层。
      * 只替换同类：父弹窗（高级设置）打开子弹窗（返回组件）时不能被顶掉。
@@ -261,12 +273,14 @@ class SettingSheetDialog extends BaseDialog {
 
     @Override
     public void dismiss() {
-        Class<?> cls = getClass();
-        java.lang.ref.WeakReference<SettingSheetDialog> ref = ACTIVE_SHEETS.get(cls);
-        if (ref != null && ref.get() == this) {
-            ACTIVE_SHEETS.remove(cls);
-        }
+        removeFromActiveSheets();
         super.dismiss();
+    }
+
+    @Override
+    protected void onStop() {
+        removeFromActiveSheets();
+        super.onStop();
     }
 
     /**

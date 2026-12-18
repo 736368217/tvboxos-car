@@ -68,7 +68,6 @@ public class HistoryActivity extends BaseActivity {
 
     @Override
     protected void init() {
-        HawkConfig.hotVodDelete = false;
         initView();
         skipFirstResumeLoad = true;
         initData();
@@ -76,9 +75,8 @@ public class HistoryActivity extends BaseActivity {
 
     private void toggleDelMode() {
         delMode = !delMode;
-        HawkConfig.hotVodDelete = delMode;
         if (mHistoryAdapter != null) {
-            mHistoryAdapter.notifyDataSetChanged();
+            mHistoryAdapter.setDeleteMode(delMode);
         }
         if (tvDelete != null) {
             tvDelete.setText(delMode ? "完成" : "管理");
@@ -264,7 +262,10 @@ public class HistoryActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
-        HawkConfig.hotVodDelete = false;
+        delMode = false;
+        if (mHistoryAdapter != null) {
+            mHistoryAdapter.setDeleteMode(false);
+        }
         loadSeq.incrementAndGet();
         if (historyAdapter == mHistoryAdapter) {
             historyAdapter = null;

@@ -301,26 +301,29 @@ public final class DiagLog {
      * 200 返回正文，404 返回空串 {@code ""}（供调用方新建当日索引），网络/服务端异常返回 {@code null}。
      */
     static String getDiagObjectText(String objectKey) {
-        String base = activeBase;
-        for (int attempt = 0; attempt < 2; attempt++) {
-            Request request = new Request.Builder()
-                    .url(base + objectKey + "?ts=" + System.currentTimeMillis())
-                    .get()
-                    .header("Cache-Control", "no-cache")
-                    .build();
-            try (Response response = executeWithFallback(request)) {
-                int code = response.code();
-                if (code == 200 && response.body() != null) {
-                    return response.body().string();
+        for (String base : preferredBases()) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Request request = new Request.Builder()
+                        .url(base + objectKey + "?ts=" + System.currentTimeMillis())
+                        .get()
+                        .header("Cache-Control", "no-cache")
+                        .build();
+                try (Response response = executeWithFallback(request)) {
+                    int code = response.code();
+                    if (code == 200 && response.body() != null) {
+                        onBaseSucceeded(base);
+                        return response.body().string();
+                    }
+                    if (code == 404) {
+                        onBaseSucceeded(base);
+                        return "";
+                    }
+                    Log.w(TAG, "get diag object http=" + code + " key=" + objectKey + " base=" + base);
+                } catch (Throwable error) {
+                    Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName() + " base=" + base);
                 }
-                if (code == 404) {
-                    return "";
-                }
-                Log.w(TAG, "get diag object http=" + code + " key=" + objectKey + " base=" + base);
-            } catch (Throwable error) {
-                Log.w(TAG, "get diag object exception=" + error.getClass().getSimpleName() + " base=" + base);
+                if (attempt == 0) sleep(1500L);
             }
-            if (attempt == 0) sleep(1500L);
         }
         return null;
     }
@@ -645,8 +648,8 @@ public final class DiagLog {
         }
         return out.toByteArray();
     }
-    /** Publish a complete readable record, merge the date index, then update latest.json. */
-    private static boolean publishLatestIndex(byte[] body, String objectKey) {
+    /** Publish a complete readable record, merge the date index, then update latest.json on the pinned base. */
+    private static boolean publishLatestIndex(byte[] body, String objectKey, String pinnedBase) {
         try {
             JSONObject latest = new JSONObject(readAll(new GZIPInputStream(new ByteArrayInputStream(body))));
             byte[] raw = latest.optString("rawLog", "").getBytes(UTF8);
@@ -656,7 +659,7 @@ public final class DiagLog {
             String recordKey = "logs/tvboxos-car-2880/records/" + device + "-" + batch + ".json";
             String dateKey = "logs/tvboxos-car-2880/dates/" + date + ".json";
 
-            final String base = activeBase;
+            final String base = (pinnedBase != null && !pinnedBase.isEmpty()) ? pinnedBase : activeBase;
             latest.put("schema", "tvbox-online-log-v1");
             latest.put("publishedAt", System.currentTimeMillis());
             latest.put("date", date);
@@ -668,7 +671,7 @@ public final class DiagLog {
             latest.put("dateIndex", base + dateKey);
             latest.put("latestUrl", base + LATEST_OBJECT);
 
-            return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, true);
+            return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, base, true);
         } catch (Throwable error) {
             Log.w(TAG, "public log index exception=" + error.getClass().getSimpleName());
             return false;
@@ -677,12 +680,13 @@ public final class DiagLog {
 
     private static boolean publishPreparedPublicRecord(JSONObject latest, String recordKey,
                                                        String dateKey, String gzipKey,
-                                                       boolean saveOnFailure) {
+                                                       String pinnedBase, boolean saveOnFailure) {
         try {
+            final String base = (pinnedBase != null && !pinnedBase.isEmpty()) ? pinnedBase : activeBase;
             byte[] record = latest.toString().getBytes(UTF8);
-            boolean recordOk = putPublicObject(recordKey, record, "application/json; charset=utf-8");
-            boolean dateOk = recordOk && mergeDateIndex(dateKey, latest, recordKey, gzipKey, record.length);
-            boolean latestOk = dateOk && putPublicObject(LATEST_OBJECT, record, "application/json; charset=utf-8");
+            boolean recordOk = putPublicObjectToBase(base, recordKey, record, "application/json; charset=utf-8");
+            boolean dateOk = recordOk && mergeDateIndex(base, dateKey, latest, recordKey, gzipKey, record.length);
+            boolean latestOk = dateOk && putPublicObjectToBase(base, LATEST_OBJECT, record, "application/json; charset=utf-8");
             if (recordOk && dateOk && latestOk) {
                 //noinspection ResultOfMethodCallIgnored
                 pendingIndex().delete();
@@ -690,6 +694,7 @@ public final class DiagLog {
             }
             if (saveOnFailure) {
                 JSONObject pending = new JSONObject();
+                pending.put("base", base);
                 pending.put("recordKey", recordKey);
                 pending.put("dateKey", dateKey);
                 pending.put("gzipKey", gzipKey);
@@ -710,6 +715,7 @@ public final class DiagLog {
         try {
             JSONObject pending = new JSONObject(readAll(new FileInputStream(file)));
             JSONObject record = pending.optJSONObject("record");
+            String base = pending.optString("base", "");
             String recordKey = pending.optString("recordKey", "");
             String dateKey = pending.optString("dateKey", "");
             String gzipKey = pending.optString("gzipKey", "");
@@ -718,7 +724,7 @@ public final class DiagLog {
                 file.delete();
                 return;
             }
-            if (publishPreparedPublicRecord(record, recordKey, dateKey, gzipKey, false)) {
+            if (publishPreparedPublicRecord(record, recordKey, dateKey, gzipKey, base, false)) {
                 writeMarker("public index retry ok key=" + recordKey);
             }
         } catch (org.json.JSONException corrupt) {
@@ -969,41 +975,54 @@ public final class DiagLog {
         return name + ": " + msg;
     }
 
-    /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；成功通道记为 activeBase，索引链接随之同源。 */
-    private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
+    /** 写公开对象到指定基址（用于同批次 record / dateIndex / latest.json 同源落盘）。 */
+    private static boolean putPublicObjectToBase(String base, String objectKey, byte[] data, String contentType) {
         MediaType mediaType = MediaType.parse(contentType);
-        for (String base : preferredBases()) {
-            for (int attempt = 0; attempt < 2; attempt++) {
-                Request request = new Request.Builder()
-                        .url(base + objectKey)
-                        .put(RequestBody.create(mediaType, data))
-                        .header("Cache-Control", "no-cache")
-                        .header("X-Upload-Token", UPLOAD_TOKEN)
-                        .build();
-                try (Response response = executeWithFallback(request)) {
-                    if (response.code() == 200) {
-                        onBaseSucceeded(base);
-                        return true;
-                    }
-                    lastError = "idx-http-" + response.code();
-                } catch (Throwable error) {
-                    lastError = "idx-" + formatError(error);
-                    Log.w(TAG, "public object exception=" + error.getClass().getSimpleName()
-                            + " base=" + base + " try=" + (attempt + 1));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Request request = new Request.Builder()
+                    .url(base + objectKey)
+                    .put(RequestBody.create(mediaType, data))
+                    .header("Cache-Control", "no-cache")
+                    .header("X-Upload-Token", UPLOAD_TOKEN)
+                    .build();
+            try (Response response = executeWithFallback(request)) {
+                if (response.code() == 200) {
+                    onBaseSucceeded(base);
+                    return true;
                 }
-                if (attempt == 0) sleep(1500L);
+                lastError = "idx-http-" + response.code();
+            } catch (Throwable error) {
+                lastError = "idx-" + formatError(error);
+                Log.w(TAG, "public object exception=" + error.getClass().getSimpleName()
+                        + " base=" + base + " try=" + (attempt + 1));
             }
+            if (attempt == 0) sleep(1500L);
         }
         return false;
     }
 
-    private static boolean mergeDateIndex(String dateKey, JSONObject latest,
+    /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；返回实际写入成功的基址，失败返回 null。 */
+    private static String putPublicObjectReturningBase(String objectKey, byte[] data, String contentType) {
+        for (String base : preferredBases()) {
+            if (putPublicObjectToBase(base, objectKey, data, contentType)) {
+                return base;
+            }
+        }
+        return null;
+    }
+
+    /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；成功通道记为 activeBase，索引链接随之同源。 */
+    private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
+        return putPublicObjectReturningBase(objectKey, data, contentType) != null;
+    }
+
+    private static boolean mergeDateIndex(String pinnedBase, String dateKey, JSONObject latest,
                                            String recordKey, String gzipKey, int recordBytes)
             throws org.json.JSONException {
         JSONArray records = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             Request request = new Request.Builder()
-                    .url(activeBase + dateKey + "?ts=" + System.currentTimeMillis())
+                    .url(pinnedBase + dateKey + "?ts=" + System.currentTimeMillis())
                     .get()
                     .header("Cache-Control", "no-cache")
                     .build();
@@ -1042,8 +1061,8 @@ public final class DiagLog {
         item.put("publishedAt", latest.optLong("publishedAt", System.currentTimeMillis()));
         item.put("rawLogBytes", latest.optInt("rawLogBytes", 0));
         item.put("recordBytes", recordBytes);
-        item.put("json", activeBase + recordKey);
-        item.put("gzip", activeBase + gzipKey);
+        item.put("json", pinnedBase + recordKey);
+        item.put("gzip", pinnedBase + gzipKey);
         records.put(item);
 
         JSONObject index = new JSONObject();
@@ -1052,7 +1071,7 @@ public final class DiagLog {
         index.put("updatedAt", System.currentTimeMillis());
         index.put("count", records.length());
         index.put("records", records);
-        return putPublicObject(dateKey, index.toString().getBytes(UTF8),
+        return putPublicObjectToBase(pinnedBase, dateKey, index.toString().getBytes(UTF8),
                 "application/json; charset=utf-8");
     }
 
@@ -1278,8 +1297,9 @@ public final class DiagLog {
                 return;
             }
             String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
-            // 主通道（阿里云）→ 备用（R2）：谁成功就把 activeBase 粘在谁上面，索引链接才不会指错主机。
-            if (!putPublicObject(objectKey, body, "application/gzip")) {
+            // 主通道（阿里云）→ 备用（R2）：谁成功就把整批 record / dateIndex / latest.json 钉死在同一个基址上。
+            String uploadedBase = putPublicObjectReturningBase(objectKey, body, "application/gzip");
+            if (uploadedBase == null) {
                 consecutiveUploadFailures = Math.min(consecutiveUploadFailures + 1, RETRY_BACKOFF_MS.length - 1);
                 Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError
                         + " backoff=" + RETRY_BACKOFF_MS[consecutiveUploadFailures] + "ms");
@@ -1288,7 +1308,7 @@ public final class DiagLog {
             }
             consecutiveUploadFailures = 0;
             // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
-            if (publishLatestIndex(body, objectKey)) {
+            if (publishLatestIndex(body, objectKey, uploadedBase)) {
                 lastError = "";
             } else {
                 Log.w(TAG, "latest index update failed key=" + objectKey);

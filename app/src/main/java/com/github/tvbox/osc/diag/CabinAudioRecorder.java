@@ -135,11 +135,13 @@ public final class CabinAudioRecorder {
 
     private final AtomicInteger silencedEvents = new AtomicInteger(0);
     private final AtomicInteger yieldEvents = new AtomicInteger(0);
+    private final Object quotaLock = new Object();
     private final AtomicInteger uploadedToday = new AtomicInteger(0);
     private volatile String uploadedDay = "";
     private volatile long latestPublishedAtMs;
 
     private Thread captureThread;
+    private volatile boolean selfTestRunning;
     private volatile AudioRecord activeRecord;
     private volatile AtomicBoolean activeRecordStopped;
     private final Set<File> activeSliceFiles = Collections.synchronizedSet(new HashSet<>());
@@ -273,12 +275,8 @@ public final class CabinAudioRecorder {
             Arrays.sort(metas, Comparator.comparingLong(File::lastModified));
             int sent = 0;
             String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-            if (!today.equals(uploadedDay)) {
-                uploadedDay = today;
-                uploadedToday.set(0);
-            }
             for (File metaFile : metas) {
-                if (sent >= 6 || uploadedToday.get() >= MAX_DAILY_CLIPS) break;
+                if (sent >= 6 || !hasDailyUploadQuota(today)) break;
                 ClipMeta meta = loadSidecarMeta(metaFile);
                 if (meta == null) {
                     String name = metaFile.getName();
@@ -317,7 +315,28 @@ public final class CabinAudioRecorder {
         }
     }
 
+    private boolean hasDailyUploadQuota(String day) {
+        synchronized (quotaLock) {
+            if (!day.equals(uploadedDay)) {
+                uploadedDay = day;
+                uploadedToday.set(0);
+            }
+            return uploadedToday.get() < MAX_DAILY_CLIPS;
+        }
+    }
+
+    private void recordDailyUpload(String day) {
+        synchronized (quotaLock) {
+            if (!day.equals(uploadedDay)) {
+                uploadedDay = day;
+                uploadedToday.set(0);
+            }
+            uploadedToday.incrementAndGet();
+        }
+    }
+
     private void startCaptureLocked() {
+        if (selfTestRunning) return;
         final int generation = ++captureGeneration;
         stopRequested = false;
         yieldRequested = false;
@@ -967,11 +986,7 @@ public final class CabinAudioRecorder {
                 return;
             }
             String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(finishedAtMs));
-            if (!today.equals(uploadedDay)) {
-                uploadedDay = today;
-                uploadedToday.set(0);
-            }
-            if (uploadedToday.get() >= MAX_DAILY_CLIPS) {
+            if (!hasDailyUploadQuota(today)) {
                 //noinspection ResultOfMethodCallIgnored
                 file.delete();
                 return;
@@ -1009,6 +1024,7 @@ public final class CabinAudioRecorder {
     }
 
     private boolean uploadClip(ClipMeta meta) {
+        if (meta == null || meta.file == null || !meta.file.isFile()) return true;
         try {
             byte[] bytes = readFileBytes(meta.file);
             if (bytes.length == 0 || bytes.length > MAX_UPLOAD_BYTES) {
@@ -1072,7 +1088,7 @@ public final class CabinAudioRecorder {
                 return false;
             }
 
-            uploadedToday.incrementAndGet();
+            recordDailyUpload(meta.date);
             lastUploadSummary = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(meta.timestampMs))
                     + " (" + (bytes.length / 1024) + "KB)";
             DiagLog.event("cabin_audio_uploaded key=" + objectKey + " bytes=" + bytes.length);
@@ -1221,9 +1237,11 @@ public final class CabinAudioRecorder {
             return;
         }
         appContext = ctx;
-        if (isActivelyRecording()) {
-            if (callback != null) callback.onResult("当前正在录制，请暂停播放后再自测");
-            return;
+        synchronized (this) {
+            if (selfTestRunning || (captureThread != null && captureThread.isAlive()) || state != State.IDLE) {
+                if (callback != null) callback.onResult("当前正在录制或自测中，请暂停播放后再自测");
+                return;
+            }
         }
         if (!hasRecordPermission(ctx)) {
             lastDiagError = "缺麦克风权限";
@@ -1231,6 +1249,14 @@ public final class CabinAudioRecorder {
             return;
         }
         uploader.execute(() -> {
+            synchronized (this) {
+                if (selfTestRunning || (captureThread != null && captureThread.isAlive()) || state != State.IDLE) {
+                    if (callback != null) callback.onResult("当前正在录制，已取消本次自测");
+                    return;
+                }
+                selfTestRunning = true;
+            }
+            try {
             logInputDevicesOnce(ctx, true);
             OpenedCapture opened = openAudioRecord(ctx);
             if (opened == null) {
@@ -1307,6 +1333,14 @@ public final class CabinAudioRecorder {
                     if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) rec.stop();
                 } catch (Throwable ignored) {}
                 try { rec.release(); } catch (Throwable ignored) {}
+            }
+            } finally {
+                synchronized (this) {
+                    selfTestRunning = false;
+                }
+                if (playbackActive && isEnabled()) {
+                    syncState(ctx);
+                }
             }
         });
     }

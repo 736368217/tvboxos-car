@@ -66,6 +66,11 @@ public class RoomDataManger {
         record.updateTime = System.currentTimeMillis();
         record.dataJson = getVodInfoGson().toJson(vodInfo);
         dao.insert(record);
+        Integer index = Hawk.get(HawkConfig.HISTORY_NUM, 0);
+        Integer hisNum = HistoryHelper.getHisNum(index);
+        if (hisNum != null && hisNum > 0 && dao.getCount() > hisNum) {
+            dao.reserver(hisNum);
+        }
     }
 
     public static VodInfo getVodInfo(String sourceKey, String vodId) {
@@ -124,9 +129,6 @@ public class RoomDataManger {
                     }
                 }
             }
-        }
-        if (dao.getCount() > hisNum) {
-            dao.reserver(hisNum);
         }
         int size = Math.min(vodInfoList.size(), targetLimit);
         return new ArrayList<>(vodInfoList.subList(0, size));

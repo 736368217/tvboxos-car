@@ -151,16 +151,31 @@ public class OkGoHelper {
      * Direct IP-bootstrap DoH fallback (AliDNS 223.5.5.5 + DNSPod 119.29.29.29) used ONLY when
      * SmartMediaDns detects a dead Fake-IP (198.18.0.0/15) or all system-DNS IPs failing.
      */
-    private static Dns createDirectDohFallbackDns() {
-        OkHttpClient.Builder dohBuilder = new OkHttpClient.Builder()
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(3, TimeUnit.SECONDS)
-                .writeTimeout(3, TimeUnit.SECONDS);
-        try {
-            setOkHttpSsl(dohBuilder);
-        } catch (Throwable ignored) {
+    private static volatile OkHttpClient directDohHttpClient = null;
+
+    private static OkHttpClient getOrCreateDirectDohHttpClient() {
+        OkHttpClient client = directDohHttpClient;
+        if (client != null) return client;
+        synchronized (OkGoHelper.class) {
+            client = directDohHttpClient;
+            if (client == null) {
+                OkHttpClient.Builder dohBuilder = new OkHttpClient.Builder()
+                        .connectTimeout(3, TimeUnit.SECONDS)
+                        .readTimeout(3, TimeUnit.SECONDS)
+                        .writeTimeout(3, TimeUnit.SECONDS);
+                try {
+                    setOkHttpSsl(dohBuilder);
+                } catch (Throwable ignored) {
+                }
+                client = dohBuilder.build();
+                directDohHttpClient = client;
+            }
         }
-        final OkHttpClient dohHttp = dohBuilder.build();
+        return client;
+    }
+
+    private static Dns createDirectDohFallbackDns() {
+        final OkHttpClient dohHttp = getOrCreateDirectDohHttpClient();
         final String[] endpoints = new String[] {
                 "https://223.5.5.5/resolve?type=A&name=",
                 "http://119.29.29.29/d?dn="
@@ -431,12 +446,20 @@ public class OkGoHelper {
                 .connectTimeout(4, TimeUnit.SECONDS)
                 .addInterceptor(chain -> {
                     okhttp3.Request request = chain.request();
+                    String host = request.url().host();
+                    boolean hadFallbackBefore = dns.hasActiveFallback(host);
                     try {
                         return chain.proceed(request);
                     } catch (java.net.ConnectException | java.net.SocketTimeoutException failure) {
-                        // connectFailed has updated DNS ranking. Never replay a POST or a cancelled call.
+                        // connectFailed has updated DNS ranking. Never replay a POST, a cancelled call,
+                        // or a post-connect read timeout when fallback was already active before this call.
+                        boolean fallbackActivatedNow = !hadFallbackBefore && dns.hasActiveFallback(host);
+                        boolean connectFailure = failure instanceof java.net.ConnectException;
                         if (chain.call().isCanceled() || !"GET".equals(request.method())
-                                || !dns.hasActiveFallback(request.url().host())) throw failure;
+                                || !dns.hasActiveFallback(host)
+                                || (!fallbackActivatedNow && !connectFailure)) {
+                            throw failure;
+                        }
                         return chain.proceed(request);
                     }
                 }).build();

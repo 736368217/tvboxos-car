@@ -20,7 +20,10 @@ import java.net.URLEncoder;
 
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -29,11 +32,27 @@ import okhttp3.Response;
 public class Global {
     private QuickJSContext runtime;
     public ExecutorService executor;
-    private final Timer timer;
+    private Timer timer;
+    private volatile boolean destroyed;
 
     public Global(ExecutorService executor) {
         this.executor = executor;
-        this.timer = new Timer();
+    }
+
+    private synchronized Timer getTimer() {
+        if (destroyed) return null;
+        if (timer == null) {
+            timer = new Timer("js-timer", true);
+        }
+        return timer;
+    }
+
+    public synchronized void destroy() {
+        destroyed = true;
+        if (timer != null) {
+            timer.cancel();
+            timer = null;
+        }
     }
 
     @Keep
@@ -275,8 +294,9 @@ public class Global {
     private JSObject req(String url, JSObject options) {
         try {
             Req req = Req.objectFrom(JSUtils.toJsonObject(options).toString());
-            Response res = Connect.to(url, req).execute();
-            return Connect.success(runtime, req, res);
+            try (Response res = Connect.to(url, req).execute()) {
+                return Connect.success(runtime, req, res);
+            }
         } catch (Exception e) {
             return Connect.error(runtime);
         }
@@ -295,29 +315,67 @@ public class Global {
     @Keep
     @Function
     public void setTimeout(JSFunction func, Integer delay) {
+        if (destroyed || func == null || executor.isShutdown()) return;
+        Timer t = getTimer();
+        if (t == null) return;
         func.hold();
-        timer.schedule(new TimerTask() {
-            @Override
-            public void run() {
-                if (!executor.isShutdown()) executor.submit(() -> {func.call();});
-            }
-        }, delay);
+        long delayMs = delay != null && delay > 0 ? delay.longValue() : 0L;
+        try {
+            t.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    if (destroyed || executor.isShutdown()) return;
+                    try {
+                        executor.submit(() -> { if (destroyed || runtime == null) return; func.call(); });
+                    } catch (RejectedExecutionException ignored) {
+                    }
+                }
+            }, delayMs);
+        } catch (IllegalStateException ignored) {
+        }
     }
 
     private Callback getCallback(JSFunction complete, Req req) {
         return new Callback() {
             @Override
             public void onResponse(@NonNull Call call, @NonNull Response res) {
-                executor.submit(() -> {
-                    complete.call(Connect.success(runtime, req, res));
-                });
+                final Map<String, List<String>> headers;
+                final byte[] bodyBytes;
+                boolean readOk = false;
+                Map<String, List<String>> parsedHeaders = null;
+                byte[] parsedBody = null;
+                try (Response ignored = res) {
+                    parsedHeaders = res.headers().toMultimap();
+                    parsedBody = res.body() != null ? res.body().bytes() : new byte[0];
+                    readOk = true;
+                } catch (Exception ignoredEx) {
+                }
+                if (destroyed || executor.isShutdown()) return;
+                final boolean ok = readOk;
+                headers = parsedHeaders;
+                bodyBytes = parsedBody;
+                try {
+                    executor.submit(() -> {
+                        if (destroyed || runtime == null) return;
+                        JSObject result = ok
+                                ? Connect.success(runtime, req, headers, bodyBytes)
+                                : Connect.error(runtime);
+                        complete.call(result);
+                    });
+                } catch (RejectedExecutionException ignored) {
+                }
             }
 
             @Override
             public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                executor.submit(() -> {
-                    complete.call(Connect.error(runtime));
-                });
+                if (destroyed || executor.isShutdown()) return;
+                try {
+                    executor.submit(() -> {
+                        if (destroyed || runtime == null) return;
+                        complete.call(Connect.error(runtime));
+                    });
+                } catch (RejectedExecutionException ignored) {
+                }
             }
         };
     }

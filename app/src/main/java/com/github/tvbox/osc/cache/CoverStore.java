@@ -71,6 +71,13 @@ public final class CoverStore {
     private static final android.os.Handler MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
 
+    /** 非宿主机故障（4xx、体积超限、不可解码等）：不计入域名熔断，避免误杀健康图床。 */
+    private static final class NonHostFailureException extends java.io.IOException {
+        NonHostFailureException(String message) {
+            super(message);
+        }
+    }
+
     private CoverStore() {
     }
 
@@ -341,7 +348,7 @@ public final class CoverStore {
                 }
             }
             Long blockedUntil = RETRY_BACKOFF.get(name2);
-            if (blockedUntil != null && System.currentTimeMillis() < blockedUntil) return;
+            if (blockedUntil != null && android.os.SystemClock.elapsedRealtime() < blockedUntil) return;
             String picHost = extractHost(pic);
             if (isHostBlocked(picHost)) return;
             if (!IN_FLIGHT.add(name2)) return;
@@ -363,8 +370,10 @@ public final class CoverStore {
             } catch (Exception error) {
                 Log.w(TAG, "cache failed " + shortUrl(pic) + " : " + error.getClass().getSimpleName()
                         + (error.getMessage() == null ? "" : (": " + error.getMessage())));
-                RETRY_BACKOFF.put(name2, System.currentTimeMillis() + RETRY_BACKOFF_MS);
-                recordHostFailure(picHost);
+                RETRY_BACKOFF.put(name2, android.os.SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS);
+                if (!(error instanceof NonHostFailureException)) {
+                    recordHostFailure(picHost);
+                }
             } finally {
                 IN_FLIGHT.remove(name2);
                 if (cached) RETRY_BACKOFF.remove(name2);
@@ -392,7 +401,7 @@ public final class CoverStore {
     private static void downloadVia(OkHttpClient client, android.content.Context context,
                                     String pic, File target) throws Exception {
         String cleanUrl = CoverKey.normalize(pic);
-        if (cleanUrl.length() == 0) throw new java.io.IOException("封面地址为空");
+        if (cleanUrl.length() == 0) throw new NonHostFailureException("封面地址为空");
         Request.Builder builder = new Request.Builder().url(cleanUrl);
         for (java.util.Map.Entry<String, String> entry : inlineHeaders(pic).entrySet()) {
             builder.header(entry.getKey(), entry.getValue());
@@ -402,11 +411,15 @@ public final class CoverStore {
         try (Response response = client.newCall(request).execute()) {
             ResponseBody body = response.body();
             if (!response.isSuccessful() || body == null) {
-                throw new java.io.IOException("HTTP " + response.code());
+                int code = response.code();
+                if (code >= 500) {
+                    throw new java.io.IOException("HTTP " + code);
+                }
+                throw new NonHostFailureException("HTTP " + code);
             }
             long length = body.contentLength();
             if (length > MAX_FILE_BYTES) {
-                throw new java.io.IOException("图片过大 " + length + " 字节，跳过缓存");
+                throw new NonHostFailureException("图片过大 " + length + " 字节，跳过缓存");
             }
             long written = 0L;
             try (InputStream in = body.byteStream();
@@ -416,19 +429,19 @@ public final class CoverStore {
                 while ((read = in.read(buffer)) > 0) {
                     written += read;
                     if (written > MAX_FILE_BYTES) {
-                        throw new java.io.IOException("图片超过 " + MAX_FILE_BYTES + " 字节，跳过缓存");
+                        throw new NonHostFailureException("图片超过 " + MAX_FILE_BYTES + " 字节，跳过缓存");
                     }
                     out.write(buffer, 0, read);
                 }
             }
-            if (written <= 0) throw new java.io.IOException("空响应");
+            if (written <= 0) throw new NonHostFailureException("空响应");
             synchronized (FILE_LOCK) {
                 // r74：先验证/转码，避免 HTML 错误页或本机解不开的扩展 WebP
                 // 被当成「已缓存」，形成永久 decode failed 循环。
                 if (!CoverImageIo.ensureDecodable(temp)) {
-                    throw new java.io.IOException("封面不可解码，拒收");
+                    throw new NonHostFailureException("封面不可解码，拒收");
                 }
-                if (!temp.renameTo(target)) throw new java.io.IOException("无法重命名缓存文件");
+                if (!temp.renameTo(target)) throw new NonHostFailureException("无法重命名缓存文件");
                 if (CoverImageIo.hasRiskyHeader(target)) {
                     CoverImageIo.markValidated(target);
                 } else {
@@ -483,6 +496,9 @@ public final class CoverStore {
     /** 清空封面缓存。 */
     public static void clear(android.content.Context context) {
         CoverBinder.clearMemoryCache();
+        HOST_FAILURES.clear();
+        HOST_BACKOFF_UNTIL.clear();
+        RETRY_BACKOFF.clear();
         File dir = dir(context);
         File[] files = dir.listFiles();
         int removed = 0;
@@ -498,6 +514,10 @@ public final class CoverStore {
         String clean = CoverKey.normalize(pic);
         if (clean.isEmpty()) return null;
         try {
+            okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(clean);
+            if (parsed != null && !parsed.host().isEmpty()) {
+                return parsed.host().toLowerCase(java.util.Locale.ROOT);
+            }
             String host = java.net.URI.create(clean).getHost();
             return host == null ? null : host.toLowerCase(java.util.Locale.ROOT);
         } catch (Throwable ignored) {
@@ -509,8 +529,8 @@ public final class CoverStore {
         if (host == null || host.isEmpty()) return false;
         Long until = HOST_BACKOFF_UNTIL.get(host);
         if (until == null) return false;
-        if (System.currentTimeMillis() < until) return true;
-        HOST_BACKOFF_UNTIL.remove(host);
+        if (android.os.SystemClock.elapsedRealtime() < until) return true;
+        HOST_BACKOFF_UNTIL.remove(host, until);
         HOST_FAILURES.remove(host);
         return false;
     }
@@ -525,7 +545,7 @@ public final class CoverStore {
         if (host == null || host.isEmpty()) return;
         int fails = HOST_FAILURES.merge(host, 1, Integer::sum);
         if (fails >= HOST_FAIL_THRESHOLD) {
-            HOST_BACKOFF_UNTIL.put(host, System.currentTimeMillis() + HOST_BACKOFF_MS);
+            HOST_BACKOFF_UNTIL.put(host, android.os.SystemClock.elapsedRealtime() + HOST_BACKOFF_MS);
             Log.w(TAG, "host cooldown 5m host=" + host + " fails=" + fails);
         }
     }

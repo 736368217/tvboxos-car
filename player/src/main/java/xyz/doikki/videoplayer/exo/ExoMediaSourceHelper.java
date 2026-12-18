@@ -39,7 +39,8 @@ public final class ExoMediaSourceHelper {
     private volatile OkHttpClient mFallbackPrefetchClient;
     private volatile SmartMediaDns mSmartMediaDns;
     private final Object mPrefetchLock = new Object();
-    private HlsPrefetchEngine mActivePrefetchEngine;
+    private final java.util.concurrent.ConcurrentHashMap<Object, HlsPrefetchEngine> mPrefetchEnginesByOwner =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private ExoMediaSourceHelper(Context context) {
         mAppContext = context.getApplicationContext();
@@ -99,39 +100,55 @@ public final class ExoMediaSourceHelper {
         } catch (Throwable ignored) {}
     }
 
-    /** Closes and frees any active HLS prefetch session (called on reset/release/new source). */
+    /** Closes and frees the default (unowned) active HLS prefetch session. */
     public void closeActivePrefetch() {
-        HlsPrefetchEngine prev;
-        synchronized (mPrefetchLock) {
-            prev = mActivePrefetchEngine;
-            mActivePrefetchEngine = null;
-        }
+        closeActivePrefetch(mPrefetchLock);
+    }
+
+    /** Closes and frees only the HLS prefetch session owned by {@code owner} without affecting other players. */
+    public void closeActivePrefetch(Object owner) {
+        Object key = owner != null ? owner : mPrefetchLock;
+        HlsPrefetchEngine prev = mPrefetchEnginesByOwner.remove(key);
         if (prev != null) {
             prev.close();
         }
     }
 
+    boolean hasDefaultPrefetch() {
+        return mPrefetchEnginesByOwner.containsKey(mPrefetchLock);
+    }
+
     public MediaSource getMediaSource(String uri) {
-        return getMediaSource(uri, null, false);
+        return getMediaSource(mPrefetchLock, uri, null, false, inferContentType(uri, null));
     }
 
     public MediaSource getMediaSource(String uri, Map<String, String> headers) {
-        return getMediaSource(uri, headers, false);
+        return getMediaSource(mPrefetchLock, uri, headers, false, inferContentType(uri, headers));
+    }
+
+    public MediaSource getMediaSource(Object owner, String uri, Map<String, String> headers) {
+        return getMediaSource(owner, uri, headers, false, inferContentType(uri, headers));
     }
 
     public MediaSource getMediaSource(String uri, boolean isCache) {
-        return getMediaSource(uri, null, isCache);
+        return getMediaSource(mPrefetchLock, uri, null, isCache, inferContentType(uri, null));
     }
 
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache) {
-        return getMediaSource(uri, headers, isCache, inferContentType(uri, headers));
+        return getMediaSource(mPrefetchLock, uri, headers, isCache, inferContentType(uri, headers));
     }
 
     public MediaSource getHlsMediaSource(String uri, Map<String, String> headers) {
-        return getMediaSource(uri, headers, false, C.TYPE_HLS);
+        return getMediaSource(mPrefetchLock, uri, headers, false, C.TYPE_HLS);
     }
 
-    private MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int contentType) {
+    public MediaSource getHlsMediaSource(Object owner, String uri, Map<String, String> headers) {
+        return getMediaSource(owner, uri, headers, false, C.TYPE_HLS);
+    }
+
+    private MediaSource getMediaSource(Object owner, String uri, Map<String, String> headers, boolean isCache, int contentType) {
+        Object key = owner != null ? owner : mPrefetchLock;
+        closeActivePrefetch(key);
         Uri contentUri = Uri.parse(uri);
         if ("rtmp".equals(contentUri.getScheme())) {
             return new ProgressiveMediaSource.Factory(new RtmpDataSourceFactory(null))
@@ -139,7 +156,6 @@ public final class ExoMediaSourceHelper {
         } else if ("rtsp".equals(contentUri.getScheme())) {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
-        closeActivePrefetch();
         OkHttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
         DataSource.Factory baseUpstreamFactory = httpFactory;
         if (contentType == C.TYPE_HLS && isHttpScheme(contentUri)) {
@@ -148,11 +164,9 @@ public final class ExoMediaSourceHelper {
                     bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes),
                     msg -> Log.i("HlsPrefetch", msg));
             engine.setNetworkStallListener(this::onNetworkFailure);
-            synchronized (mPrefetchLock) {
-                if (mActivePrefetchEngine != null) {
-                    mActivePrefetchEngine.close();
-                }
-                mActivePrefetchEngine = engine;
+            HlsPrefetchEngine prev = mPrefetchEnginesByOwner.put(key, engine);
+            if (prev != null && prev != engine) {
+                prev.close();
             }
             String userAgent = extractUserAgent(headers);
             Map<String, String> cleanHeaders = extractRequestHeaders(headers);

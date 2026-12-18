@@ -770,12 +770,9 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         // 如果处于 VOD 删除模式，则退出该模式并刷新界面
-        if (HawkConfig.hotVodDelete) {
-            HawkConfig.hotVodDelete = false;
-            UserFragment uf = getUserFragment();
-            if (uf != null) {
-                uf.notifyHotAdapterChanged();
-            }
+        UserFragment uf = getUserFragment();
+        if (uf != null && uf.isHotDeleteMode()) {
+            uf.exitHotDeleteMode();
             return;
         }
 

@@ -319,25 +319,41 @@ public class JarLoader {
     }
 
     private File download(String url, File file) {
-        InputStream is = null;
-        FileOutputStream os = null;
-        try {
-            Response response = OkGo.<File>get(url).execute();
-            if (response.body() == null) return file;
-            is = response.body().byteStream();
-            os = new FileOutputStream(create(file));
-            byte[] buffer = new byte[16384];
-            int length;
-            while ((length = is.read(buffer)) != -1) {
-                if (Thread.interrupted()) return file;
-                os.write(buffer, 0, length);
+        File tmp = null;
+        try (Response response = OkGo.<File>get(url).execute()) {
+            if (!response.isSuccessful() || response.body() == null) return file;
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            tmp = File.createTempFile(file.getName() + ".", ".tmp", parent);
+            try (InputStream is = response.body().byteStream();
+                 FileOutputStream os = new FileOutputStream(tmp)) {
+                byte[] buffer = new byte[16384];
+                int length;
+                while ((length = is.read(buffer)) != -1) {
+                    if (Thread.interrupted()) {
+                        tmp.delete();
+                        return file;
+                    }
+                    os.write(buffer, 0, length);
+                }
+                os.flush();
             }
-            os.flush();
+            tmp.setReadable(true);
+            tmp.setWritable(true);
+            tmp.setExecutable(true);
+            if (!tmp.renameTo(file)) {
+                if (file.exists()) file.delete();
+                if (!tmp.renameTo(file)) {
+                    tmp.delete();
+                }
+            }
+            tmp = null;
         } catch (Throwable e) {
             e.printStackTrace();
         } finally {
-            close(is);
-            close(os);
+            if (tmp != null && tmp.exists()) {
+                tmp.delete();
+            }
         }
         return file;
     }

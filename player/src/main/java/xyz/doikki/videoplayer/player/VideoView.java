@@ -731,6 +731,9 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
                 Log.w("CarVideo", "stopForReuse failed", error);
             }
         }
+        if (mRenderView instanceof GlEnhanceRenderView) {
+            ((GlEnhanceRenderView) mRenderView).resetVideoSize();
+        }
         mCurrentPosition = 0;
         mPlayerContainer.setKeepScreenOn(false);
         setPlayState(STATE_IDLE);
@@ -942,8 +945,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     @Override
     public void setMute(boolean isMute) {
         this.mIsMute = isMute;
-        if (!isMute && isPlaying() && mAudioFocusHelper != null) {
-            mAudioFocusHelper.requestFocus();
+        if (!isMute && isPlaying() && mAudioFocusHelper != null && !mAudioFocusHelper.requestFocusGranted()) {
+            pauseForAudioFocus();
+            applyVolume();
+            return;
         }
         applyVolume();
     }
@@ -966,8 +971,8 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
             mMediaPlayer.seekTo(mCurrentPosition);
         }
         setPlayState(STATE_PREPARED);
-        if (!isMute() && mAudioFocusHelper != null) {
-            mAudioFocusHelper.requestFocus();
+        if (!isMute() && mAudioFocusHelper != null && !mAudioFocusHelper.requestFocusGranted()) {
+            pauseForAudioFocus();
         }
     }
 

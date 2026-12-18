@@ -79,7 +79,7 @@ public final class HlsVodPlaylistParser {
      * {@link URI#create(String)} and {@link URI#resolve(String)} succeed on real-world CDN URLs
      * without altering valid IPv6 authority literals or already-encoded sequences.
      */
-    static String sanitizeForUri(String raw) {
+    public static String sanitizeForUri(String raw) {
         if (raw == null || raw.isEmpty()) return raw;
         int authorityStart = -1;
         int authorityEnd = -1;

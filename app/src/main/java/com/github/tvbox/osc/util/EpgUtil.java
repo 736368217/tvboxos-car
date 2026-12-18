@@ -14,6 +14,7 @@ import java.util.HashMap;
 
 public class EpgUtil {
 
+    private static final Gson GSON = new Gson();
     private static volatile boolean loaded = false;
     private static volatile HashMap<String, JsonObject> epgHashMap = new HashMap<>();
 
@@ -27,6 +28,7 @@ public class EpgUtil {
         synchronized (EpgUtil.class) {
             if (loaded) return;
             HashMap<String, JsonObject> map = new HashMap<>();
+            boolean ok = false;
             try (InputStreamReader inputStreamReader = new InputStreamReader(
                     App.getInstance().getAssets().open("epg_data.json"), "UTF-8");
                  BufferedReader br = new BufferedReader(inputStreamReader)) {
@@ -36,22 +38,29 @@ public class EpgUtil {
                     builder.append(line);
                 }
                 if (builder.length() > 0) {
-                    JsonObject epgDoc = new Gson().fromJson(builder.toString(), (Type) JsonObject.class);
-                    if (epgDoc != null && epgDoc.has("epgs")) {
+                    JsonObject epgDoc = GSON.fromJson(builder.toString(), (Type) JsonObject.class);
+                    if (epgDoc != null && epgDoc.has("epgs") && epgDoc.get("epgs").isJsonArray()) {
                         for (JsonElement opt : epgDoc.get("epgs").getAsJsonArray()) {
-                            JsonObject obj = (JsonObject) opt;
+                            if (opt == null || !opt.isJsonObject()) continue;
+                            JsonObject obj = opt.getAsJsonObject();
+                            if (!obj.has("name") || obj.get("name").isJsonNull()) continue;
                             String name = obj.get("name").getAsString().trim();
                             for (String string : name.split(",")) {
-                                map.put(string, obj);
+                                if (!string.isEmpty()) {
+                                    map.put(string, obj);
+                                }
                             }
                         }
                     }
                 }
-            } catch (IOException e) {
+                ok = true;
+            } catch (Exception e) {
                 e.printStackTrace();
             }
-            epgHashMap = map;
-            loaded = true;
+            if (ok) {
+                epgHashMap = map;
+                loaded = true;
+            }
         }
     }
 

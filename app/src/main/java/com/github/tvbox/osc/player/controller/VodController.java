@@ -350,37 +350,7 @@ public class VodController extends BaseController {
                 }
             }
             if (mSysUsageRightTop != null && !previewMode && mStatsExpanded && isBottomVisible()) {
-                if (mSysUsageSampling.compareAndSet(false, true)) {
-                    final Context appCtx = getContext().getApplicationContext();
-                    SYS_USAGE_EXECUTOR.execute(() -> {
-                        try {
-                            int[] usage = SystemUsage.sample(appCtx);
-                            int cpu = usage != null && usage.length > 0 ? usage[0] : -1;
-                            int mem = usage != null && usage.length > 1 ? usage[1] : -1;
-                            int appCpu = SystemUsage.appCpuPercent();
-                            post(() -> {
-                                if (!isAttachedToWindow()) return;
-                                mLastCpu = cpu;
-                                mLastMem = mem;
-                                mLastAppCpu = appCpu;
-                                if (mSysUsageRightTop == null || previewMode || !mStatsExpanded || !isBottomVisible()) {
-                                    if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
-                                    return;
-                                }
-                                String usageText = buildUsageText();
-                                if (usageText == null) {
-                                    mSysUsageRightTop.setVisibility(GONE);
-                                } else {
-                                    mSysUsageRightTop.setText(usageText);
-                                    mSysUsageRightTop.setTextColor(worstOfLast() >= 90 ? 0xFFFF6B6B : 0xFFFFFFFF);
-                                    mSysUsageRightTop.setVisibility(VISIBLE);
-                                }
-                            });
-                        } finally {
-                            mSysUsageSampling.set(false);
-                        }
-                    });
-                }
+                refreshSystemUsageAsync();
             } else if (mSysUsageRightTop != null && mSysUsageRightTop.getVisibility() != GONE) {
                 mSysUsageRightTop.setVisibility(GONE);
             }
@@ -438,6 +408,44 @@ public class VodController extends BaseController {
      * 详情页小窗预览模式下禁止显示任何控制栏、顶部状态栏、返回箭头与暂停遮罩，
      * 避免控件占满小窗画面。退出全屏或任意控制触发都会经由此处彻底收起。
      */
+    private void refreshSystemUsageAsync() {
+        if (!mSysUsageSampling.compareAndSet(false, true)) return;
+        Context ctx = getContext();
+        if (ctx == null) {
+            mSysUsageSampling.set(false);
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        SYS_USAGE_EXECUTOR.execute(() -> {
+            try {
+                int[] usage = SystemUsage.sample(appCtx);
+                int cpu = usage != null && usage.length > 0 ? usage[0] : -1;
+                int mem = usage != null && usage.length > 1 ? usage[1] : -1;
+                int appCpu = SystemUsage.appCpuPercent();
+                post(() -> {
+                    if (!isAttachedToWindow()) return;
+                    mLastCpu = cpu;
+                    mLastMem = mem;
+                    mLastAppCpu = appCpu;
+                    if (mSysUsageRightTop == null || previewMode || !mStatsExpanded || !isBottomVisible()) {
+                        if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
+                        return;
+                    }
+                    String usageText = buildUsageText();
+                    if (usageText == null) {
+                        mSysUsageRightTop.setVisibility(GONE);
+                    } else {
+                        mSysUsageRightTop.setText(usageText);
+                        mSysUsageRightTop.setTextColor(worstOfLast() >= 90 ? 0xFFFF6B6B : 0xFFFFFFFF);
+                        mSysUsageRightTop.setVisibility(VISIBLE);
+                    }
+                });
+            } finally {
+                mSysUsageSampling.set(false);
+            }
+        });
+    }
+
     private void hideAllOverlaysForPreview() {
         if (myHandle != null && myRunnable != null) myHandle.removeCallbacks(myRunnable);
         if (mHandler != null) {
@@ -471,6 +479,9 @@ public class VodController extends BaseController {
             setLocked(false);
         }
         if (mLockView != null) mLockView.setVisibility(INVISIBLE);
+        mIsDragging = false;
+        mSeekBarKeyTracking = false;
+        setLoadingVisible(false);
         hidePauseRoot();
     }
 
@@ -489,10 +500,6 @@ public class VodController extends BaseController {
             if (!showSysUsage) {
                 mSysUsageRightTop.setVisibility(GONE);
             } else {
-                int[] usage = SystemUsage.sample(getContext());
-                mLastCpu = usage != null && usage.length > 0 ? usage[0] : -1;
-                mLastMem = usage != null && usage.length > 1 ? usage[1] : -1;
-                mLastAppCpu = SystemUsage.appCpuPercent();
                 String usageText = buildUsageText();
                 if (usageText != null) {
                     mSysUsageRightTop.setText(usageText);
@@ -501,6 +508,7 @@ public class VodController extends BaseController {
                 } else {
                     mSysUsageRightTop.setVisibility(GONE);
                 }
+                refreshSystemUsageAsync();
             }
         }
     }
@@ -790,10 +798,7 @@ public class VodController extends BaseController {
 
     /** 详情弹窗用的全量运行数据；取不到的项直接不放进列表。 */
     private java.util.List<String[]> collectStats() {
-        int[] usage = SystemUsage.sample(getContext());
-        if (usage != null && usage.length > 0) mLastCpu = usage[0];
-        if (usage != null && usage.length > 1) mLastMem = usage[1];
-        mLastAppCpu = SystemUsage.appCpuPercent();
+        refreshSystemUsageAsync();
         java.util.List<String[]> rows = new java.util.ArrayList<>();
         addStat(rows, "系统 CPU", mLastCpu >= 0 ? mLastCpu + "%" : null);
         addStat(rows, "应用 CPU", mLastAppCpu >= 0 ? mLastAppCpu + "%" : null);
@@ -1912,14 +1917,18 @@ public class VodController extends BaseController {
     }
 
     private void finishSeekBarTracking() {
-        long newPosition = getSeekBarPosition(mSeekBar.getProgress());
-        mControlWrapper.seekTo(newPosition);
+        long newPosition = mControlWrapper == null ? 0L : getSeekBarPosition(mSeekBar.getProgress());
+        if (mControlWrapper != null) {
+            mControlWrapper.seekTo(newPosition);
+        }
         mIsDragging = false;
         mSeekBarKeyTracking = false;
         mHandler.removeMessages(1001);
         mHandler.sendEmptyMessageDelayed(1001, 400);
-        mControlWrapper.startProgress();
-        mControlWrapper.startFadeOut();
+        if (mControlWrapper != null) {
+            mControlWrapper.startProgress();
+            mControlWrapper.startFadeOut();
+        }
         resetAutoHideTimer();
     }
 
@@ -2098,12 +2107,21 @@ public class VodController extends BaseController {
 
     private boolean fragmentTipVisible;
 
+    @Override
+    protected boolean shouldShowLoadingSpinner() {
+        return !previewMode && !fragmentTipVisible;
+    }
+
     public void setFragmentTipVisible(boolean visible) {
         fragmentTipVisible = visible;
         if (visible) {
+            setLoadingVisible(false);
             if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
             if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
             if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
+        } else if (mIsBufferingState && !previewMode) {
+            setLoadingVisible(true);
+            showBufferingHud();
         }
     }
 
@@ -2143,6 +2161,13 @@ public class VodController extends BaseController {
         switch (playState) {
             case VideoView.STATE_IDLE:
                 hideBufferingHud();
+                mIsDragging = false;
+                mSeekBarKeyTracking = false;
+                isLock = false;
+                if (mLockView != null) {
+                    mLockView.setImageResource(R.drawable.icon_unlock);
+                    mLockView.setVisibility(INVISIBLE);
+                }
                 break;
             case VideoView.STATE_PLAYING:
                 hideBufferingHud();
@@ -2168,6 +2193,8 @@ public class VodController extends BaseController {
                 break;
             case VideoView.STATE_ERROR:
                 hideBufferingHud();
+                mIsDragging = false;
+                mSeekBarKeyTracking = false;
                 listener.errReplay();
                 break;
             case VideoView.STATE_PREPARED:
@@ -2184,6 +2211,13 @@ public class VodController extends BaseController {
                 break;
             case VideoView.STATE_PLAYBACK_COMPLETED:
                 hideBufferingHud();
+                mIsDragging = false;
+                mSeekBarKeyTracking = false;
+                isLock = false;
+                if (mLockView != null) {
+                    mLockView.setImageResource(R.drawable.icon_unlock);
+                    mLockView.setVisibility(INVISIBLE);
+                }
                 listener.playNext(true);
                 break;
         }
@@ -2501,6 +2535,9 @@ public class VodController extends BaseController {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (isLock) {
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
             if (!isBottomVisible()) {
                 showUpBottom();
@@ -2560,6 +2597,15 @@ public class VodController extends BaseController {
             return true;
         }
         return false;
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (mHandler != null) {
+            mHandler.removeCallbacks(myRunnable2);
+            mHandler.post(myRunnable2);
+        }
     }
 
     @Override
