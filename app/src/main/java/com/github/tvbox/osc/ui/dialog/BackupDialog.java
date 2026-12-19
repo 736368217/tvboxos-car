@@ -26,6 +26,7 @@ import org.jetbrains.annotations.NotNull;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -130,38 +131,31 @@ public class BackupDialog extends BaseDialog {
             File backup = new File(root + "/tvbox_backup/" + dir);
             if (backup.exists()) {
                 File db = new File(backup, "sqlite");
+                byte[] data = FileUtils.readSimple(new File(backup, "hawk"));
+                if (data == null || data.length == 0) {
+                    Toast.makeText(getContext(), "配置备份不完整，未恢复", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                JSONObject jsonObject = new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+                for (Iterator<String> keys = jsonObject.keys(); keys.hasNext();) {
+                    if (!(jsonObject.get(keys.next()) instanceof String)) throw new IOException("Invalid backup");
+                }
                 if (AppDataManager.restore(db)) {
-                    byte[] data = FileUtils.readSimple(new File(backup, "hawk"));
-                    if (data != null) {
-                        String hawkJson = new String(data, "UTF-8");
-                        JSONObject jsonObject = new JSONObject(hawkJson);
-                        Iterator<String> it = jsonObject.keys();
-                        SharedPreferences sharedPreferences = App.getInstance().getSharedPreferences("Hawk2", Context.MODE_PRIVATE);
-                        while (it.hasNext()) {
-                            String key = it.next();
-                            String value = jsonObject.getString(key);
-                            if (key.equals("cipher_key")) {
-                                App.getInstance().getSharedPreferences("crypto.KEY_256", Context.MODE_PRIVATE).edit().putString(key, value).commit();
-                            } else {
-                                sharedPreferences.edit().putString(key, value).commit();
-                            }
-                        }
-                        Toast.makeText(getContext(), "恢复成功,即将自动重启应用!", Toast.LENGTH_SHORT).show();
-                        new Handler().postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                restartApp();
-                            }
-                        }, 3000);
-                    } else {
-                        Toast.makeText(getContext(), "Hawk恢复失败!", Toast.LENGTH_SHORT).show();
+                    SharedPreferences.Editor settings = App.getInstance().getSharedPreferences("Hawk2", Context.MODE_PRIVATE).edit();
+                    SharedPreferences.Editor secret = App.getInstance().getSharedPreferences("crypto.KEY_256", Context.MODE_PRIVATE).edit();
+                    for (Iterator<String> it = jsonObject.keys(); it.hasNext();) {
+                        String key = it.next();
+                        ("cipher_key".equals(key) ? secret : settings).putString(key, jsonObject.getString(key));
                     }
+                    if (!secret.commit() || !settings.commit()) throw new IOException("Preferences restore failed");
+                    Toast.makeText(getContext(), "恢复成功，应用将重启", Toast.LENGTH_SHORT).show();
+                    new Handler().postDelayed(this::restartApp, 3000);
                 } else {
                     Toast.makeText(getContext(), "DB文件恢复失败!", Toast.LENGTH_SHORT).show();
                 }
             }
-        } catch (Throwable e) {
-            e.printStackTrace();
+        } catch (Exception e) {
+            Toast.makeText(getContext(), "备份无效或无法恢复", Toast.LENGTH_SHORT).show();
         }
     }
     private void restartApp() {

@@ -19,16 +19,12 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
-import com.github.tvbox.osc.util.OkGoHelper;
 
 import java.io.IOException;
 import android.os.Environment;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.Proxy;
-import java.net.Socket;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import java.util.ArrayList;
@@ -58,77 +54,28 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.GZIPInputStream;
 
-/**
- * 车机诊断日志客户端 —— canonical v2（app-diagnostics，product=tvbox）。
- *
- * 协议：{@code PUT https://dl.736.de5.net/logs/tvboxos-car-2880/<device>-<batch>.json.gz}，
- * {@code Content-Type: application/gzip} + {@code X-Upload-Token: <只写令牌>}。正文是 gzip 过的
- * JSON 信封（{@code rawLog} 放原文），落盘即可回读；每次成功后还会更新公开的、未压缩的
- * {@code https://dl.736.de5.net/logs/tvboxos-car-2880/latest.json}，网页端 AI 直接 GET 即可读取
- * 最新 {@code rawLog}，不需要令牌、不需要列目录、不需要解压。旧的 {@code dl.z736.vip} 诊断接口已于
- * 2026-11-12 停用，本客户端不再连它。</p>
- *
- * <p>平台侧约定的可靠性要求，逐条落实：</p>
- * <ul>
- *   <li><b>设备 ID 持久随机</b>：一次性 UUID，落在 SharedPreferences，重启/升级不变，
- *       只在清除数据时重建（不再用 ANDROID_ID）。</li>
- *   <li><b>batch 与请求体先持久化、失败复用</b>：发请求前把 gzip 后的完整字节写到
- *       {@code pending.bin}，把 batch/cursor/nextCursor/sha256 写到 {@code pending.json}；
- *       失败不删、不换 batch，下次重试发的是<b>同一份字节</b>。</li>
- *   <li><b>只使用 upload-only token</b>：APK 内只放 tvbox 作用域的上传 token；
- *       read-only token 只存在于服务器和分析端，绝不进源码/APK。</li>
- *   <li><b>严格成功判据</b>：仅当 HTTP 200 且 {@code accepted=true}、{@code id} 非空、
- *       {@code product}/{@code device} 匹配、{@code cursor} 与发出值一致、
- *       {@code bytes>0} 时才推进游标。</li>
- *   <li><b>duplicate</b>：{@code duplicate=true} 且 id 与已记录的一致（没有记录时按同一
- *       batch 的服务端去重结果）视为成功，同样推进游标。</li>
- * </ul>
- *
- * <p>本地仍是硬上限滚动存储：4 片 × 256 KiB = 1 MiB，超限删最旧；游标持久化，
- * 进程重启接着上次位置继续，不重发也不丢。</p>
- *
- * <p>线程：{@link #PUMP} 常驻读 logcat；{@link #SCHED} 每 30 秒做一次上传判定，
- * 手动「立即上传」也投到这里。r68 用单线程池时泵把线程占满，手动上传永远排不上 —— 已拆开。</p>
- */
+/** Bounded local logs. Network publication is opt-in on each device, never a build-time credential. */
 public final class DiagLog {
 
     public static final String TAG = "DiagLog";
 
-    /** 主通道：阿里云直连（国内蜂窝不触发 TLS RST，纯 HTTP/1.1 明文，manifest 已放行明文）。 */
-    private static final String ALIYUN_BASE = "http://47.98.97.102/";
-    /** 备用通道：原 R2 发布域名；主通道不可达时回落。 */
     private static final String R2_BASE = "https://dl.736.de5.net/";
-    /** 进程内实际可用的基址：谁成功就粘住谁，公开索引里的链接随之同源。 */
-    private static volatile String activeBase = ALIYUN_BASE;
+    private static volatile String uploadToken = "";
 
-    /** 回落到备用通道后，最多每 5 分钟重试一次主通道，避免长期粘在备用链上。 */
-    private static final long PRIMARY_RETRY_MS = 5L * 60L * 1000L;
-    private static volatile long primaryRetryAfterMs;
+    public static boolean uploadEnabled() { return !uploadToken.isEmpty(); }
 
-    /** 通道优先顺序：主通道正常或到了重试窗口就先试主通道，否则先走当前可用通道。 */
-    private static String[] preferredBases() {
-        long now = System.currentTimeMillis();
-        if (ALIYUN_BASE.equals(activeBase) || now >= primaryRetryAfterMs) {
-            if (!ALIYUN_BASE.equals(activeBase)) primaryRetryAfterMs = now + PRIMARY_RETRY_MS;
-            return new String[]{ALIYUN_BASE, R2_BASE};
-        }
-        return new String[]{R2_BASE, ALIYUN_BASE};
+    public static void configureUpload(String token, java.util.function.Consumer<Boolean> callback) {
+        if (app == null) { callback.accept(false); return; }
+        if (token.isEmpty()) uploadToken = "";
+        SCHED.execute(() -> {
+            boolean ok = UploadCredential.write(app, token);
+            if (ok) uploadToken = token;
+            callback.accept(ok);
+        });
     }
 
-    private static void onBaseSucceeded(String base) {
-        if (!base.equals(activeBase)) {
-            Log.w(TAG, "channel switched to " + base);
-            writeMarker("diag channel=" + base);
-        }
-        activeBase = base;
-        if (!ALIYUN_BASE.equals(base)) {
-            primaryRetryAfterMs = System.currentTimeMillis() + PRIMARY_RETRY_MS;
-        }
-    }
     private static final String PRODUCT = "tvbox";
     private static final String CLIENT_VERSION = "diag-public-r103";
-    /** 只写令牌，构建期由 car/ci/upload-token.txt 注入；仓库与源码里没有明文。 */
-    private static final String UPLOAD_TOKEN = com.github.tvbox.osc.BuildConfig.UPLOAD_TOKEN;
     private static final String LATEST_OBJECT = "logs/tvboxos-car-2880/latest.json";
 
     private static final long PART_BYTES = 256L * 1024L;
@@ -164,7 +111,6 @@ public final class DiagLog {
     /** 读写分离锁：FILE_LOCK 仅保护本地滚动日志文件缓冲与快照；UPLOAD_LOCK 串行化网络上传，绝不跨越网络持 FILE_LOCK。 */
     private static final Object FILE_LOCK = new Object();
     private static final Object UPLOAD_LOCK = new Object();
-    private static final Object CLIENT_LOCK = new Object();
     private static final Object EXPORT_LOCK = new Object();
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
     /** 待写盘的标记（事件）队列；只在 DiagLog 内部使用。 */
@@ -195,11 +141,6 @@ public final class DiagLog {
     private static volatile int consecutiveUploadFailures = 0;
     private static volatile String lastError = "";
     private static volatile boolean drainNow;
-    private static volatile OkHttpClient cachedBaseClient;
-    private static volatile OkHttpClient cachedDiagClient;
-    private static volatile OkHttpClient cachedDirectClient;
-    private static volatile int cachedProxyPort = -1;
-    private static volatile OkHttpClient cachedProxyClient;
     /** 已成功上传到的位置，格式 {@code <partIndex>:<byteOffset>}；真值以 cursor.txt 为准。 */
     private static volatile String cursor = "";
 
@@ -210,6 +151,7 @@ public final class DiagLog {
     public static void start(Context context) {
         if (context == null || !STARTED.compareAndSet(false, true)) return;
         app = context.getApplicationContext();
+        SCHED.execute(() -> uploadToken = UploadCredential.read(app));
         CabinAudioRecorder.get().initialize(app);
         deviceId = resolveDeviceId(app);
         appVersion = resolveVersion(app);
@@ -226,7 +168,7 @@ public final class DiagLog {
 
     /** 设置页手动「立即上传」：强制补传一次。 */
     public static void uploadNow() {
-        if (app == null) return;
+        if (app == null || !uploadEnabled()) return;
         consecutiveUploadFailures = 0;
         SCHED.execute(() -> {
             writeMarker("=== manual upload requested ===");
@@ -266,7 +208,7 @@ public final class DiagLog {
 
     /** 播放暂停/切出/倒车切屏时非阻塞快速补传，带 5 秒防抖，避免停车熄火丢失最后一批。 */
     public static void flushSoon(String reason) {
-        if (app == null) return;
+        if (app == null || !uploadEnabled()) return;
         long now = System.currentTimeMillis();
         if (now - lastAttemptMs < FLUSH_DEBOUNCE_MS) return;
         SCHED.execute(() -> {
@@ -289,11 +231,11 @@ public final class DiagLog {
 
     /** 供录音分片等复用当前生效通道的基址（索引链接必须与实际上传主机一致）。 */
     static String r2BaseUrl() {
-        return activeBase;
+        return R2_BASE;
     }
 
     static boolean putDiagObject(String objectKey, byte[] data, String contentType) {
-        return putPublicObject(objectKey, data, contentType);
+        return putPublicObjectReturningBase(objectKey, data, contentType) != null;
     }
 
     /**
@@ -301,14 +243,15 @@ public final class DiagLog {
      * 200 返回正文，404 返回空串 {@code ""}（供调用方新建当日索引），网络/服务端异常返回 {@code null}。
      */
     static String getDiagObjectText(String objectKey) {
-        String base = activeBase;
+        if (!uploadEnabled()) return null;
+        String base = R2_BASE;
         for (int attempt = 0; attempt < 2; attempt++) {
             Request request = new Request.Builder()
                     .url(base + objectKey + "?ts=" + System.currentTimeMillis())
                     .get()
                     .header("Cache-Control", "no-cache")
                     .build();
-            try (Response response = executeWithFallback(request)) {
+            try (Response response = executeDiagnostic(request)) {
                 int code = response.code();
                 if (code == 200 && response.body() != null) {
                     return response.body().string();
@@ -328,6 +271,7 @@ public final class DiagLog {
     /** 供设置页展示的状态文案（不含凭据）。 */
     public static String status() {
         if (app == null) return "未启动";
+        if (!uploadEnabled()) return "仅保存在本机";
         String last = lastUploadMs <= 0 ? "尚未上传" : new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
                 .format(new Date(lastUploadMs));
         String err = lastError;
@@ -400,16 +344,6 @@ public final class DiagLog {
         File dir = new File(app.getFilesDir(), "diaglog");
         if (!dir.exists() && !dir.mkdirs()) Log.w(TAG, "无法创建日志目录");
         return dir;
-    }
-
-    private static long totalBytes() {
-        synchronized (FILE_LOCK) {
-            flushWriterLocked();
-            File[] files = dir().listFiles((d, n) -> n.startsWith("part-") && n.endsWith(".log"));
-            long total = 0;
-            if (files != null) for (File f : files) total += f.length();
-            return total;
-        }
     }
 
     /** 追加一行并按需滚动；保持缓冲写入与内存当前片状态，仅在初始化与 256 KiB 滚动时扫描目录。 */
@@ -645,8 +579,8 @@ public final class DiagLog {
         }
         return out.toByteArray();
     }
-    /** Publish a complete readable record, merge the date index, then update latest.json. */
-    private static boolean publishLatestIndex(byte[] body, String objectKey) {
+    /** Publish a complete readable record, merge the date index, then update latest.json on the pinned base. */
+    private static boolean publishLatestIndex(byte[] body, String objectKey, String pinnedBase) {
         try {
             JSONObject latest = new JSONObject(readAll(new GZIPInputStream(new ByteArrayInputStream(body))));
             byte[] raw = latest.optString("rawLog", "").getBytes(UTF8);
@@ -656,7 +590,7 @@ public final class DiagLog {
             String recordKey = "logs/tvboxos-car-2880/records/" + device + "-" + batch + ".json";
             String dateKey = "logs/tvboxos-car-2880/dates/" + date + ".json";
 
-            final String base = activeBase;
+            final String base = (pinnedBase != null && !pinnedBase.isEmpty()) ? pinnedBase : R2_BASE;
             latest.put("schema", "tvbox-online-log-v1");
             latest.put("publishedAt", System.currentTimeMillis());
             latest.put("date", date);
@@ -668,7 +602,7 @@ public final class DiagLog {
             latest.put("dateIndex", base + dateKey);
             latest.put("latestUrl", base + LATEST_OBJECT);
 
-            return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, true);
+            return publishPreparedPublicRecord(latest, recordKey, dateKey, objectKey, base, true);
         } catch (Throwable error) {
             Log.w(TAG, "public log index exception=" + error.getClass().getSimpleName());
             return false;
@@ -677,12 +611,13 @@ public final class DiagLog {
 
     private static boolean publishPreparedPublicRecord(JSONObject latest, String recordKey,
                                                        String dateKey, String gzipKey,
-                                                       boolean saveOnFailure) {
+                                                       String pinnedBase, boolean saveOnFailure) {
         try {
+            final String base = (pinnedBase != null && !pinnedBase.isEmpty()) ? pinnedBase : R2_BASE;
             byte[] record = latest.toString().getBytes(UTF8);
-            boolean recordOk = putPublicObject(recordKey, record, "application/json; charset=utf-8");
-            boolean dateOk = recordOk && mergeDateIndex(dateKey, latest, recordKey, gzipKey, record.length);
-            boolean latestOk = dateOk && putPublicObject(LATEST_OBJECT, record, "application/json; charset=utf-8");
+            boolean recordOk = putPublicObjectToBase(base, recordKey, record, "application/json; charset=utf-8");
+            boolean dateOk = recordOk && mergeDateIndex(base, dateKey, latest, recordKey, gzipKey, record.length);
+            boolean latestOk = dateOk && putPublicObjectToBase(base, LATEST_OBJECT, record, "application/json; charset=utf-8");
             if (recordOk && dateOk && latestOk) {
                 //noinspection ResultOfMethodCallIgnored
                 pendingIndex().delete();
@@ -690,6 +625,7 @@ public final class DiagLog {
             }
             if (saveOnFailure) {
                 JSONObject pending = new JSONObject();
+                pending.put("base", base);
                 pending.put("recordKey", recordKey);
                 pending.put("dateKey", dateKey);
                 pending.put("gzipKey", gzipKey);
@@ -705,11 +641,19 @@ public final class DiagLog {
 
     /** 若上次 .json.gz 上传成功但公开索引因弱网失败，下一次 tick 自动补写，避免公开日志失踪。 */
     private static void retryPendingPublicIndex() {
+        if (!uploadEnabled()) return;
         File file = pendingIndex();
         if (!file.isFile() || file.length() == 0) return;
         try {
             JSONObject pending = new JSONObject(readAll(new FileInputStream(file)));
             JSONObject record = pending.optJSONObject("record");
+            String base = pending.optString("base", "");
+            if (!R2_BASE.equals(base)) {
+                // Never forward credentials or an old index to a different destination.
+                java.nio.file.Files.move(file.toPath(), new File(file.getParentFile(), "legacy-index.local").toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return;
+            }
             String recordKey = pending.optString("recordKey", "");
             String dateKey = pending.optString("dateKey", "");
             String gzipKey = pending.optString("gzipKey", "");
@@ -718,7 +662,7 @@ public final class DiagLog {
                 file.delete();
                 return;
             }
-            if (publishPreparedPublicRecord(record, recordKey, dateKey, gzipKey, false)) {
+            if (publishPreparedPublicRecord(record, recordKey, dateKey, gzipKey, base, false)) {
                 writeMarker("public index retry ok key=" + recordKey);
             }
         } catch (org.json.JSONException corrupt) {
@@ -747,117 +691,25 @@ public final class DiagLog {
         };
     }
 
-    /** 主通道：复用 App 的 DoH/代理配置，但强制 HTTP/1.1 + IPv4 优先，避免移动网 HTTP/2 复用断流与 IPv6 不可达。 */
-    private static OkHttpClient httpClient() {
-        OkHttpClient base = OkGoHelper.getDefaultClient();
-        OkHttpClient existing = cachedDiagClient;
-        if (base != null && base == cachedBaseClient && existing != null) {
-            return existing;
-        }
-        synchronized (CLIENT_LOCK) {
-            if (base != null && base == cachedBaseClient && cachedDiagClient != null) {
-                return cachedDiagClient;
-            }
-            OkHttpClient.Builder builder = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
-                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                    .retryOnConnectionFailure(true)
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .writeTimeout(20, TimeUnit.SECONDS)
-                    .callTimeout(30, TimeUnit.SECONDS);
-            if (base != null) {
-                builder.dns(ipv4FirstDns(base.dns()));
-            } else {
-                builder.dns(ipv4FirstDns(Dns.SYSTEM));
-            }
-            OkHttpClient client = builder.build();
-            cachedBaseClient = base;
-            cachedDiagClient = client;
-            return client;
-        }
+    // Use system trust, not the site client's compatibility TLS settings or logging interceptors.
+    private static final class Transport {
+        static final OkHttpClient CLIENT = new OkHttpClient.Builder().dns(ipv4FirstDns(Dns.SYSTEM))
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .followRedirects(false).followSslRedirects(false)
+                .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build();
     }
 
-    /** 兜底直连通道：当代理端口未就绪或 DoH 异常导致 SocketException 时，自动回退无代理系统直连 HTTP/1.1。 */
-    private static OkHttpClient directFallbackClient() {
-        OkHttpClient existing = cachedDirectClient;
-        if (existing != null) return existing;
-        synchronized (CLIENT_LOCK) {
-            if (cachedDirectClient != null) return cachedDirectClient;
-            OkHttpClient client = new OkHttpClient.Builder()
-                    .proxy(Proxy.NO_PROXY)
-                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                    .dns(ipv4FirstDns(Dns.SYSTEM))
-                    .retryOnConnectionFailure(true)
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .writeTimeout(20, TimeUnit.SECONDS)
-                    .callTimeout(30, TimeUnit.SECONDS)
-                    .build();
-            cachedDirectClient = client;
-            return client;
+    private static Response executeDiagnostic(Request request) throws IOException {
+        if (!uploadEnabled() || !request.url().toString().startsWith(R2_BASE + "logs/tvboxos-car-2880/")
+                || (request.header("X-Upload-Token") != null && !uploadToken.equals(request.header("X-Upload-Token")))) {
+            throw new IOException("Diagnostic upload unavailable");
         }
+        return Transport.CLIENT.newCall(request).execute();
     }
 
-    /** 本机代理兜底通道：按端口缓存并共享 directFallbackClient 的 Dispatcher 与 ConnectionPool。 */
-    private static OkHttpClient proxyFallbackClient(int proxyPort) {
-        if (cachedProxyPort == proxyPort && cachedProxyClient != null) {
-            return cachedProxyClient;
-        }
-        synchronized (CLIENT_LOCK) {
-            if (cachedProxyPort == proxyPort && cachedProxyClient != null) {
-                return cachedProxyClient;
-            }
-            OkHttpClient client = directFallbackClient().newBuilder()
-                    .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxyPort)))
-                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                    .retryOnConnectionFailure(true)
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .writeTimeout(20, TimeUnit.SECONDS)
-                    .callTimeout(30, TimeUnit.SECONDS)
-                    .build();
-            cachedProxyPort = proxyPort;
-            cachedProxyClient = client;
-            return client;
-        }
-    }
-
-    private static final int[] LOCAL_PROXY_PORTS = {7890, 7897, 7891, 10809};
-
-    /** 快速探测本机 CarClash/Clash HTTP 代理端口（200 ms 超时）；未开启时 0 开销返回 -1。 */
-    private static int probeLocalProxyPort() {
-        for (int port : LOCAL_PROXY_PORTS) {
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", port), 200);
-                return port;
-            } catch (Throwable ignored) {
-            }
-        }
-        return -1;
-    }
-
-    /** 三路兜底：主通道 → 本机 CarClash 代理（若已开启）→ 无代理系统直连 IPv4 HTTP/1.1。 */
-    private static Response executeWithFallback(Request request) throws IOException {
-        IOException primaryError;
-        try {
-            return httpClient().newCall(request).execute();
-        } catch (IOException e) {
-            primaryError = e;
-            Log.w(TAG, "primary transport failed (" + formatError(e) + ")");
-        }
-        int proxyPort = probeLocalProxyPort();
-        if (proxyPort > 0) {
-            try {
-                return proxyFallbackClient(proxyPort).newCall(request).execute();
-            } catch (IOException proxyErr) {
-                Log.w(TAG, "local proxy :" + proxyPort + " failed (" + formatError(proxyErr) + ")");
-            }
-        }
-        try {
-            return directFallbackClient().newCall(request).execute();
-        } catch (IOException directErr) {
-            throw new IOException(formatError(directErr), primaryError);
-        }
+    public static File lastExport(Context context) {
+        return new File(context.getFilesDir(), "diaglog/latest-diag.zip");
     }
 
     /** 一键打包本地全部滚动日志 + 诊断录音分片 + 运行摘要，供本地 Download 导出或局域网 /diag.zip 下载。 */
@@ -969,45 +821,48 @@ public final class DiagLog {
         return name + ": " + msg;
     }
 
-    /** 写公开对象：先主通道（阿里云直连），失败再回落 R2；成功通道记为 activeBase，索引链接随之同源。 */
-    private static boolean putPublicObject(String objectKey, byte[] data, String contentType) {
+    /** 写公开对象到指定基址（用于同批次 record / dateIndex / latest.json 同源落盘）。 */
+    private static boolean putPublicObjectToBase(String base, String objectKey, byte[] data, String contentType) {
+        String token = uploadToken;
+        if (token.isEmpty() || !R2_BASE.equals(base)) return false;
         MediaType mediaType = MediaType.parse(contentType);
-        for (String base : preferredBases()) {
-            for (int attempt = 0; attempt < 2; attempt++) {
-                Request request = new Request.Builder()
-                        .url(base + objectKey)
-                        .put(RequestBody.create(mediaType, data))
-                        .header("Cache-Control", "no-cache")
-                        .header("X-Upload-Token", UPLOAD_TOKEN)
-                        .build();
-                try (Response response = executeWithFallback(request)) {
-                    if (response.code() == 200) {
-                        onBaseSucceeded(base);
-                        return true;
-                    }
-                    lastError = "idx-http-" + response.code();
-                } catch (Throwable error) {
-                    lastError = "idx-" + formatError(error);
-                    Log.w(TAG, "public object exception=" + error.getClass().getSimpleName()
-                            + " base=" + base + " try=" + (attempt + 1));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Request request = new Request.Builder()
+                    .url(base + objectKey)
+                    .put(RequestBody.create(mediaType, data))
+                    .header("Cache-Control", "no-cache")
+                    .header("X-Upload-Token", token)
+                    .build();
+            try (Response response = executeDiagnostic(request)) {
+                if (response.code() == 200) {
+                    return true;
                 }
-                if (attempt == 0) sleep(1500L);
+                lastError = "idx-http-" + response.code();
+            } catch (Throwable error) {
+                lastError = "idx-" + formatError(error);
+                Log.w(TAG, "public object exception=" + error.getClass().getSimpleName()
+                        + " base=" + base + " try=" + (attempt + 1));
             }
+            if (attempt == 0) sleep(1500L);
         }
         return false;
     }
 
-    private static boolean mergeDateIndex(String dateKey, JSONObject latest,
+    private static String putPublicObjectReturningBase(String objectKey, byte[] data, String contentType) {
+        return putPublicObjectToBase(R2_BASE, objectKey, data, contentType) ? R2_BASE : null;
+    }
+
+    private static boolean mergeDateIndex(String pinnedBase, String dateKey, JSONObject latest,
                                            String recordKey, String gzipKey, int recordBytes)
             throws org.json.JSONException {
         JSONArray records = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             Request request = new Request.Builder()
-                    .url(activeBase + dateKey + "?ts=" + System.currentTimeMillis())
+                    .url(pinnedBase + dateKey + "?ts=" + System.currentTimeMillis())
                     .get()
                     .header("Cache-Control", "no-cache")
                     .build();
-            try (Response response = executeWithFallback(request)) {
+            try (Response response = executeDiagnostic(request)) {
                 int code = response.code();
                 if (code == 200 && response.body() != null) {
                     JSONObject old = new JSONObject(response.body().string());
@@ -1042,8 +897,8 @@ public final class DiagLog {
         item.put("publishedAt", latest.optLong("publishedAt", System.currentTimeMillis()));
         item.put("rawLogBytes", latest.optInt("rawLogBytes", 0));
         item.put("recordBytes", recordBytes);
-        item.put("json", activeBase + recordKey);
-        item.put("gzip", activeBase + gzipKey);
+        item.put("json", pinnedBase + recordKey);
+        item.put("gzip", pinnedBase + gzipKey);
         records.put(item);
 
         JSONObject index = new JSONObject();
@@ -1052,7 +907,7 @@ public final class DiagLog {
         index.put("updatedAt", System.currentTimeMillis());
         index.put("count", records.length());
         index.put("records", records);
-        return putPublicObject(dateKey, index.toString().getBytes(UTF8),
+        return putPublicObjectToBase(pinnedBase, dateKey, index.toString().getBytes(UTF8),
                 "application/json; charset=utf-8");
     }
 
@@ -1194,6 +1049,7 @@ public final class DiagLog {
     // ---------------------------------------------------------------- 上传调度
 
     private static void tick() {
+        if (!uploadEnabled()) return;
         try {
             long now = System.currentTimeMillis();
             if (now - startMs < START_DELAY_MS) return;
@@ -1213,14 +1069,11 @@ public final class DiagLog {
 
     private static void pumpLogcat() {
         Process process = null;
-        try {
-            Runtime.getRuntime().exec(new String[]{"logcat", "-c"}).waitFor();
-        } catch (Throwable ignored) {
-        }
+        // Read only this app process. Never clear the system log buffer.
         while (!Thread.currentThread().isInterrupted()) {
             BufferedReader reader = null;
             try {
-                process = Runtime.getRuntime().exec(new String[]{"logcat", "-v", "time"});
+                process = Runtime.getRuntime().exec(new String[]{"logcat", "--pid=" + android.os.Process.myPid(), "-v", "time"});
                 reader = new BufferedReader(new InputStreamReader(process.getInputStream(), UTF8), 8192);
                 String line;
                 while ((line = reader.readLine()) != null) {
@@ -1246,7 +1099,7 @@ public final class DiagLog {
     private static void uploadDue(boolean force, String reason) {
         synchronized (UPLOAD_LOCK) {
             if (app == null) return;
-            if (UPLOAD_TOKEN == null || UPLOAD_TOKEN.isEmpty()) return;
+            if (!uploadEnabled()) return;
             if (pendingIndex().isFile() && pendingIndex().length() > 0) {
                 retryPendingPublicIndex();
                 if (pendingIndex().isFile() && pendingIndex().length() > 0) {
@@ -1278,8 +1131,9 @@ public final class DiagLog {
                 return;
             }
             String objectKey = "logs/tvboxos-car-2880/" + deviceId + "-" + batch + ".json.gz";
-            // 主通道（阿里云）→ 备用（R2）：谁成功就把 activeBase 粘在谁上面，索引链接才不会指错主机。
-            if (!putPublicObject(objectKey, body, "application/gzip")) {
+            // Keep this batch and its index on the same authenticated HTTPS transport.
+            String uploadedBase = putPublicObjectReturningBase(objectKey, body, "application/gzip");
+            if (uploadedBase == null) {
                 consecutiveUploadFailures = Math.min(consecutiveUploadFailures + 1, RETRY_BACKOFF_MS.length - 1);
                 Log.w(TAG, "upload failed batch kept=" + batch + " err=" + lastError
                         + " backoff=" + RETRY_BACKOFF_MS[consecutiveUploadFailures] + "ms");
@@ -1288,7 +1142,7 @@ public final class DiagLog {
             }
             consecutiveUploadFailures = 0;
             // 批次已经落盘成功后，更新无令牌公开索引；失败只影响索引，不回滚已上传批次。
-            if (publishLatestIndex(body, objectKey)) {
+            if (publishLatestIndex(body, objectKey, uploadedBase)) {
                 lastError = "";
             } else {
                 Log.w(TAG, "latest index update failed key=" + objectKey);
@@ -1298,7 +1152,7 @@ public final class DiagLog {
             clearPending();
             lastUploadMs = System.currentTimeMillis();
             writeMarker("upload ok key=" + objectKey + " bytes=" + body.length
-                    + " cursor=" + nextCursor + " base=" + activeBase);
+                    + " cursor=" + nextCursor + " base=" + R2_BASE);
             // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
             CabinAudioRecorder.get().retryPendingUploads();
             // 这一批读满说明还有积压：按未压缩原始日志长度判定，避免 gzip 压缩后永远小于阈值。

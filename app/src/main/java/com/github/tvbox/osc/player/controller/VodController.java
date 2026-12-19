@@ -50,7 +50,6 @@ import com.github.tvbox.osc.ui.adapter.ParseAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
-import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.M3u8;
@@ -93,7 +92,6 @@ import xyz.doikki.videoplayer.controller.MediaPlayerControl;
 import xyz.doikki.videoplayer.player.VideoView;
 import xyz.doikki.videoplayer.render.VideoEnhancePreset;
 import xyz.doikki.videoplayer.render.VideoEnhanceTiers;
-import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 
 import static xyz.doikki.videoplayer.util.PlayerUtils.stringForTime;
 import static xyz.doikki.videoplayer.util.PlayerUtils.safeTimeMs;
@@ -350,37 +348,7 @@ public class VodController extends BaseController {
                 }
             }
             if (mSysUsageRightTop != null && !previewMode && mStatsExpanded && isBottomVisible()) {
-                if (mSysUsageSampling.compareAndSet(false, true)) {
-                    final Context appCtx = getContext().getApplicationContext();
-                    SYS_USAGE_EXECUTOR.execute(() -> {
-                        try {
-                            int[] usage = SystemUsage.sample(appCtx);
-                            int cpu = usage != null && usage.length > 0 ? usage[0] : -1;
-                            int mem = usage != null && usage.length > 1 ? usage[1] : -1;
-                            int appCpu = SystemUsage.appCpuPercent();
-                            post(() -> {
-                                if (!isAttachedToWindow()) return;
-                                mLastCpu = cpu;
-                                mLastMem = mem;
-                                mLastAppCpu = appCpu;
-                                if (mSysUsageRightTop == null || previewMode || !mStatsExpanded || !isBottomVisible()) {
-                                    if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
-                                    return;
-                                }
-                                String usageText = buildUsageText();
-                                if (usageText == null) {
-                                    mSysUsageRightTop.setVisibility(GONE);
-                                } else {
-                                    mSysUsageRightTop.setText(usageText);
-                                    mSysUsageRightTop.setTextColor(worstOfLast() >= 90 ? 0xFFFF6B6B : 0xFFFFFFFF);
-                                    mSysUsageRightTop.setVisibility(VISIBLE);
-                                }
-                            });
-                        } finally {
-                            mSysUsageSampling.set(false);
-                        }
-                    });
-                }
+                refreshSystemUsageAsync();
             } else if (mSysUsageRightTop != null && mSysUsageRightTop.getVisibility() != GONE) {
                 mSysUsageRightTop.setVisibility(GONE);
             }
@@ -438,6 +406,44 @@ public class VodController extends BaseController {
      * 详情页小窗预览模式下禁止显示任何控制栏、顶部状态栏、返回箭头与暂停遮罩，
      * 避免控件占满小窗画面。退出全屏或任意控制触发都会经由此处彻底收起。
      */
+    private void refreshSystemUsageAsync() {
+        if (!mSysUsageSampling.compareAndSet(false, true)) return;
+        Context ctx = getContext();
+        if (ctx == null) {
+            mSysUsageSampling.set(false);
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        SYS_USAGE_EXECUTOR.execute(() -> {
+            try {
+                int[] usage = SystemUsage.sample(appCtx);
+                int cpu = usage != null && usage.length > 0 ? usage[0] : -1;
+                int mem = usage != null && usage.length > 1 ? usage[1] : -1;
+                int appCpu = SystemUsage.appCpuPercent();
+                post(() -> {
+                    if (!isAttachedToWindow()) return;
+                    mLastCpu = cpu;
+                    mLastMem = mem;
+                    mLastAppCpu = appCpu;
+                    if (mSysUsageRightTop == null || previewMode || !mStatsExpanded || !isBottomVisible()) {
+                        if (mSysUsageRightTop != null) mSysUsageRightTop.setVisibility(GONE);
+                        return;
+                    }
+                    String usageText = buildUsageText();
+                    if (usageText == null) {
+                        mSysUsageRightTop.setVisibility(GONE);
+                    } else {
+                        mSysUsageRightTop.setText(usageText);
+                        mSysUsageRightTop.setTextColor(worstOfLast() >= 90 ? 0xFFFF6B6B : 0xFFFFFFFF);
+                        mSysUsageRightTop.setVisibility(VISIBLE);
+                    }
+                });
+            } finally {
+                mSysUsageSampling.set(false);
+            }
+        });
+    }
+
     private void hideAllOverlaysForPreview() {
         if (myHandle != null && myRunnable != null) myHandle.removeCallbacks(myRunnable);
         if (mHandler != null) {
@@ -471,6 +477,9 @@ public class VodController extends BaseController {
             setLocked(false);
         }
         if (mLockView != null) mLockView.setVisibility(INVISIBLE);
+        mIsDragging = false;
+        mSeekBarKeyTracking = false;
+        setLoadingVisible(false);
         hidePauseRoot();
     }
 
@@ -489,10 +498,6 @@ public class VodController extends BaseController {
             if (!showSysUsage) {
                 mSysUsageRightTop.setVisibility(GONE);
             } else {
-                int[] usage = SystemUsage.sample(getContext());
-                mLastCpu = usage != null && usage.length > 0 ? usage[0] : -1;
-                mLastMem = usage != null && usage.length > 1 ? usage[1] : -1;
-                mLastAppCpu = SystemUsage.appCpuPercent();
                 String usageText = buildUsageText();
                 if (usageText != null) {
                     mSysUsageRightTop.setText(usageText);
@@ -501,6 +506,7 @@ public class VodController extends BaseController {
                 } else {
                     mSysUsageRightTop.setVisibility(GONE);
                 }
+                refreshSystemUsageAsync();
             }
         }
     }
@@ -700,44 +706,6 @@ public class VodController extends BaseController {
         CarEnhance.toast(getContext(), "已开启 · 超分Lv" + sr + " / 补帧Lv" + memc);
     }
 
-    /** 超分 / 补帧档位：0..3 直接点选，避免循环点击一次跳两档。 */
-    private void showTierDialog(final boolean superResolution) {
-        final SelectDialog<String> dialog = new SelectDialog<>(mActivity);
-        dialog.setTip(superResolution ? "超分档位" : "补帧档位");
-        List<String> options = new ArrayList<>();
-        for (int tier = 0; tier <= VideoEnhanceTiers.SR_ANIME; tier++) {
-            options.add("Lv" + tier + " " + (superResolution
-                    ? VideoEnhanceTiers.srName(tier) : VideoEnhanceTiers.memcName(tier)));
-        }
-        int current = superResolution ? CarEnhance.srTier() : CarEnhance.memcTier();
-        dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
-            @Override
-            public void click(String value, int pos) {
-                if (superResolution) {
-                    CarEnhance.setSrTier(pos);
-                } else {
-                    CarEnhance.setMemcTier(pos);
-                }
-                CarEnhance.applyVideo(mCarVideoView);
-                updateCarEnhanceButtons();
-                boolean active = pos > 0 && mCarVideoView != null && (superResolution
-                        ? mCarVideoView.isSuperResolutionRuntimeActive()
-                        : mCarVideoView.isInterpolationRuntimeActive());
-                String name = superResolution ? VideoEnhanceTiers.srName(pos) : VideoEnhanceTiers.memcName(pos);
-                CarEnhance.toast(getContext(), pos == 0
-                        ? (superResolution ? "超分已关闭" : "补帧已关闭")
-                        : (active ? "已生效 · " + name : "已请求 · " + name));
-                dialog.dismiss();
-            }
-
-            @Override
-            public String getDisplay(String value) {
-                return value;
-            }
-        }, SelectDialogAdapter.stringDiff, options, current);
-        dialog.show();
-    }
-
     /** 滤镜只开放原画、动漫暗光和动漫日间三档。 */
     private void showCarVideoDialog() {
         final int[] filterModes = {
@@ -790,10 +758,7 @@ public class VodController extends BaseController {
 
     /** 详情弹窗用的全量运行数据；取不到的项直接不放进列表。 */
     private java.util.List<String[]> collectStats() {
-        int[] usage = SystemUsage.sample(getContext());
-        if (usage != null && usage.length > 0) mLastCpu = usage[0];
-        if (usage != null && usage.length > 1) mLastMem = usage[1];
-        mLastAppCpu = SystemUsage.appCpuPercent();
+        refreshSystemUsageAsync();
         java.util.List<String[]> rows = new java.util.ArrayList<>();
         addStat(rows, "系统 CPU", mLastCpu >= 0 ? mLastCpu + "%" : null);
         addStat(rows, "应用 CPU", mLastAppCpu >= 0 ? mLastAppCpu + "%" : null);
@@ -1799,23 +1764,9 @@ public class VodController extends BaseController {
     }
 
 
-    private String getCodecShortName(String codecName) {
-        if ("硬解码".equals(codecName)) {
-            return "硬解";
-        }
-        if ("软解码".equals(codecName)) {
-            return "软解";
-        }
-        return codecName;
-    }
-
     public void setTitle(String playTitleInfo) {
         mPlayTitle.setText(playTitleInfo);
         mPlayTitle1.setText(playTitleInfo);
-    }
-
-    public void setUrlTitle(String playTitleInfo) {
-        mPlayTitle.setText(playTitleInfo);
     }
 
     public void resetSpeed() {
@@ -1823,10 +1774,6 @@ public class VodController extends BaseController {
         mHandler.removeMessages(1004);
         mHandler.sendEmptyMessageDelayed(1004, 100);
     }
-    /** Compatibility no-op: the B01 build has no danmu UI or loader. */
-    public void setHasDanmu(boolean hasDanmu) {
-    }
-
 
     public interface VodControlListener {
         void playNext(boolean rmProgress);
@@ -1912,14 +1859,18 @@ public class VodController extends BaseController {
     }
 
     private void finishSeekBarTracking() {
-        long newPosition = getSeekBarPosition(mSeekBar.getProgress());
-        mControlWrapper.seekTo(newPosition);
+        long newPosition = mControlWrapper == null ? 0L : getSeekBarPosition(mSeekBar.getProgress());
+        if (mControlWrapper != null) {
+            mControlWrapper.seekTo(newPosition);
+        }
         mIsDragging = false;
         mSeekBarKeyTracking = false;
         mHandler.removeMessages(1001);
         mHandler.sendEmptyMessageDelayed(1001, 400);
-        mControlWrapper.startProgress();
-        mControlWrapper.startFadeOut();
+        if (mControlWrapper != null) {
+            mControlWrapper.startProgress();
+            mControlWrapper.startFadeOut();
+        }
         resetAutoHideTimer();
     }
 
@@ -2098,12 +2049,21 @@ public class VodController extends BaseController {
 
     private boolean fragmentTipVisible;
 
+    @Override
+    protected boolean shouldShowLoadingSpinner() {
+        return !previewMode && !fragmentTipVisible;
+    }
+
     public void setFragmentTipVisible(boolean visible) {
         fragmentTipVisible = visible;
         if (visible) {
+            setLoadingVisible(false);
             if (mBufferingHud != null) mBufferingHud.setVisibility(GONE);
             if (mPlayLoadNetSpeed != null) mPlayLoadNetSpeed.setVisibility(GONE);
             if (mStallSwitchLineBtn != null) mStallSwitchLineBtn.setVisibility(GONE);
+        } else if (mIsBufferingState && !previewMode) {
+            setLoadingVisible(true);
+            showBufferingHud();
         }
     }
 
@@ -2143,6 +2103,13 @@ public class VodController extends BaseController {
         switch (playState) {
             case VideoView.STATE_IDLE:
                 hideBufferingHud();
+                mIsDragging = false;
+                mSeekBarKeyTracking = false;
+                isLock = false;
+                if (mLockView != null) {
+                    mLockView.setImageResource(R.drawable.icon_unlock);
+                    mLockView.setVisibility(INVISIBLE);
+                }
                 break;
             case VideoView.STATE_PLAYING:
                 hideBufferingHud();
@@ -2168,6 +2135,8 @@ public class VodController extends BaseController {
                 break;
             case VideoView.STATE_ERROR:
                 hideBufferingHud();
+                mIsDragging = false;
+                mSeekBarKeyTracking = false;
                 listener.errReplay();
                 break;
             case VideoView.STATE_PREPARED:
@@ -2184,6 +2153,13 @@ public class VodController extends BaseController {
                 break;
             case VideoView.STATE_PLAYBACK_COMPLETED:
                 hideBufferingHud();
+                mIsDragging = false;
+                mSeekBarKeyTracking = false;
+                isLock = false;
+                if (mLockView != null) {
+                    mLockView.setImageResource(R.drawable.icon_unlock);
+                    mLockView.setVisibility(INVISIBLE);
+                }
                 listener.playNext(true);
                 break;
         }
@@ -2501,6 +2477,9 @@ public class VodController extends BaseController {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (isLock) {
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
             if (!isBottomVisible()) {
                 showUpBottom();
@@ -2563,6 +2542,15 @@ public class VodController extends BaseController {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (mHandler != null) {
+            mHandler.removeCallbacks(myRunnable2);
+            mHandler.post(myRunnable2);
+        }
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         stopFpsTicker();
         OkGo.getInstance().cancelTag("m3u8-1");
@@ -2579,20 +2567,6 @@ public class VodController extends BaseController {
     }
 
 
-    //尝试去bom
-    public String getWebPlayUrlIfNeeded(String webPlayUrl) {
-        if (webPlayUrl != null && !webPlayUrl.contains("127.0.0.1:9978") &&  webPlayUrl.contains(".m3u8")) {
-            try {
-                String urlEncode = URLEncoder.encode(webPlayUrl, "UTF-8");
-                LOG.i("echo-BOM-------");
-                return ControlManager.get().getAddress(true) + "proxy?go=bom&url=" + urlEncode;
-            } catch (UnsupportedEncodingException e) {
-                e.printStackTrace();
-            }
-        }
-        return webPlayUrl;
-    }
-
     public String encodeUrl(String url) {
         try {
             return URLEncoder.encode(url, "UTF-8");
@@ -2607,7 +2581,6 @@ public class VodController extends BaseController {
             int p_type = (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : playerType;
             if (p_type != playerType) {
                 LOG.i("echo-switchPlayer: " + playerType + " -> " + p_type);
-//                Toast.makeText(getContext(), "切换到"+(p_type==1?"IJK":"EXO"), Toast.LENGTH_SHORT).show();
                 mPlayerConfig.put("pl", p_type);
                 updatePlayerCfgView();
                 listener.updatePlayerCfg();
@@ -2895,10 +2868,6 @@ public class VodController extends BaseController {
         @Override
         public int getIntrinsicHeight() {
             return activeSize;
-        }
-
-        private static int dp(Context context, float value) {
-            return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
         }
     }
 }

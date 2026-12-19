@@ -2,6 +2,7 @@ package com.github.tvbox.osc.ui.dialog;
 
 import android.Manifest;
 import android.app.Activity;
+import com.github.tvbox.osc.diag.DiagLog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -127,9 +128,11 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                 }, owner);
             });
 
+            addRow("诊断上传授权", "默认仅本机；授权后可向公开存储发送日志及已开启的录音",
+                    DiagLog.uploadEnabled() ? "已授权" : "仅本机", v -> configureUpload(owner));
             final TextView[] cabinRecValueRef = new TextView[1];
-            cabinRecValueRef[0] = addRow("行车诊断录音上云",
-                    "播放时自动录制 60s AAC 分片上云并观测车内底噪（AI/通话时自动让行，默认关）",
+            cabinRecValueRef[0] = addRow("行车诊断录音",
+                    "播放时观测底噪并保留短录音，默认关；仅另行授权后上传",
                     com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary(), v -> {
                 boolean cabinRec = com.github.tvbox.osc.diag.CabinAudioRecorder.isEnabled();
                 if (!cabinRec) {
@@ -139,7 +142,7 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                             Toast.makeText(getContext(), "请授予麦克风权限后再次开启自动录音", Toast.LENGTH_LONG).show();
                         }
                     } else if (com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), true)) {
-                        Toast.makeText(getContext(), "已开启播放自动录音上云（退出播放即停）", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(getContext(), "已开启播放诊断录音（退出播放即停）", Toast.LENGTH_SHORT).show();
                     }
                 } else {
                     com.github.tvbox.osc.diag.CabinAudioRecorder.setEnabled(getContext(), false);
@@ -168,13 +171,19 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                 // 本地缓存最多 32 MB，压缩必须离开主线程，否则会 ANR。
                 new Thread(() -> {
                     final java.io.File zip = com.github.tvbox.osc.diag.DiagLog.exportDiagnosticZip(ctx);
-                    final String lan = com.github.tvbox.osc.server.ControlManager.get().getAddress(true);
+                    final String lan = com.github.tvbox.osc.server.ControlManager.get().getAddress(false);
                     if (owner == null) return;
                     owner.runOnUiThread(() -> {
                         if (zip != null && zip.isFile()) {
                             String hint = "已导出 " + (zip.length() / 1024) + "KB：" + zip.getName();
-                            if (lan != null && !lan.isEmpty()) hint += "\n局域网下载：" + lan + "/diag.zip";
-                            Toast.makeText(getContext(), hint, Toast.LENGTH_LONG).show();
+                            if (lan != null && !lan.isEmpty()) {
+                                hint += "\n局域网下载：" + lan + "diag.zip"
+                                        + "\nX-Diag-Token: " + com.github.tvbox.osc.server.RemoteServer.getDiagSessionToken();
+                            }
+                            if (isShowing() && !owner.isFinishing() && !owner.isDestroyed()) {
+                                new android.app.AlertDialog.Builder(owner).setTitle("已导出 · 下载凭据 5 分钟有效")
+                                        .setMessage(hint).setPositiveButton("关闭", null).show();
+                            }
                         } else {
                             Toast.makeText(getContext(), "导出失败：暂无可用日志", Toast.LENGTH_SHORT).show();
                         }
@@ -183,6 +192,7 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
             });
 
             addRow("诊断日志上传", "上传当前诊断批次到发布通道", "立即上传", v -> {
+                if (!DiagLog.uploadEnabled()) { configureUpload(owner); return; }
                 com.github.tvbox.osc.diag.DiagLog.event("diag_upload_manual");
                 com.github.tvbox.osc.diag.DiagLog.uploadNow();
                 Toast.makeText(getContext(), com.github.tvbox.osc.diag.DiagLog.status(), Toast.LENGTH_LONG).show();
@@ -203,6 +213,34 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                 Toast.makeText(getContext(), "诊断信息已复制", Toast.LENGTH_SHORT).show();
             });
         });
+    }
+
+    private void configureUpload(Activity owner) {
+        if (owner == null || owner.isFinishing() || owner.isDestroyed()) return;
+        android.widget.EditText input = new android.widget.EditText(owner);
+        input.setSingleLine(true);
+        input.setHint("仅填写设备专用的只写令牌");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setSaveEnabled(false);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(owner).setTitle("诊断上传授权")
+                .setMessage("授权后自动补传本地日志和已开启的行车录音，可能含个人信息，存储内容可公开读取。撤销不删除已上传资料。")
+                .setView(input).setNegativeButton("取消", null)
+                .setNeutralButton("撤销授权", (d, w) -> saveCredential(owner, ""))
+                .setPositiveButton("授权上传", (d, w) -> {
+                    String token = input.getText().toString().trim();
+                    if (!token.isEmpty()) saveCredential(owner, token);
+                }).create();
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+
+    private void saveCredential(Activity owner, String value) {
+        DiagLog.configureUpload(value, ok -> owner.runOnUiThread(() -> {
+            if (!isShowing() || owner.isFinishing() || owner.isDestroyed()) return;
+            Toast.makeText(owner, ok ? (value.isEmpty() ? "已撤销" : "已保存，上传结果见诊断信息") : "无法保存授权", Toast.LENGTH_SHORT).show();
+            render();
+        }));
     }
 
     private void showTierPicker(final boolean superResolution) {

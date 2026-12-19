@@ -35,32 +35,8 @@ public final class SystemUsage {
                 + " · 内存 " + (memory < 0 ? "--" : memory + "%");
     }
 
-    /**
-     * 只输出真正取到的指标：取不到 CPU 就不显示 CPU，取不到内存就不显示内存；
-     * 两项都取不到返回 null（调用方应隐藏整个徽标）。
-     */
-    public static String describeAvailable(int[] sample) {
-        int cpu = sample == null || sample.length < 1 ? -1 : sample[0];
-        int memory = sample == null || sample.length < 2 ? -1 : sample[1];
-        StringBuilder builder = new StringBuilder();
-        if (cpu >= 0) builder.append("CPU ").append(cpu).append('%');
-        if (memory >= 0) {
-            if (builder.length() > 0) builder.append(" · ");
-            builder.append("内存 ").append(memory).append('%');
-        }
-        return builder.length() == 0 ? null : builder.toString();
-    }
-
-    /** 最紧张的那一项（0-100），用于判断是否需要高亮告警。 */
-    public static int worstPercent(int[] sample) {
-        if (sample == null) return -1;
-        int cpu = sample.length > 0 ? sample[0] : -1;
-        int memory = sample.length > 1 ? sample[1] : -1;
-        return Math.max(cpu, memory);
-    }
-
     /** 整机 CPU 占用率 0-100；首次调用没有基准时返回 -1。 */
-    public static int cpuPercent() {
+    public static synchronized int cpuPercent() {
         long total = 0L;
         long idle = 0L;
         BufferedReader reader = null;
@@ -118,7 +94,7 @@ public final class SystemUsage {
     private static long lastAppWallMs = -1L;
 
     /** 本进程 CPU 占用 0-100（相对全部核心，按真实采样间隔归一化）；首次调用无基准返回 -1。 */
-    public static int appCpuPercent() {
+    public static synchronized int appCpuPercent() {
         try {
             long nowCpu = android.os.Process.getElapsedCpuTime();
             long nowWall = android.os.SystemClock.elapsedRealtime();

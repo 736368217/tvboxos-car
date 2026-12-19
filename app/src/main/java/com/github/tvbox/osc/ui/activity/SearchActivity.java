@@ -735,7 +735,7 @@ public class SearchActivity extends BaseActivity {
     }
 
     private static ArrayList<String> hots;
-    private static boolean hotWordsRequested;
+    private boolean hotWordsRequested = false;
 
     private void useDefaultHotWords() {
         ArrayList<String> data = new ArrayList<>();

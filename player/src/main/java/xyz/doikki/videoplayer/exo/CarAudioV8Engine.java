@@ -92,6 +92,8 @@ final class CarAudioV8Engine {
     private static final float NOISE_ADAPT_ATTACK_MS = 8000f;         // faster 8 s ramp onto highway
     private static final float NOISE_ADAPT_RELEASE_MS = 15000f;       // smooth 15 s decay at stops
     private static final int LOOKAHEAD_MS = 15;
+
+    static int delayFrames(int rate) { return Math.max(1, rate * LOOKAHEAD_MS / 1000); }
     private static final float LIM_ATTACK_SEC = 0.005f;
     private static final float LIM_RELEASE_SEC = 0.080f;
 
@@ -271,7 +273,7 @@ final class CarAudioV8Engine {
         designPresencePeak(2400.0, 1.1, 0.0, rate, presence2k4);
         lastPresenceGainDb = 0f;
 
-        lookaheadFrames = Math.max(1, rate * LOOKAHEAD_MS / 1000);
+        lookaheadFrames = delayFrames(rate);
         ringPcm = new float[lookaheadFrames * channels];
         dequeIdx = new long[lookaheadFrames];
         dequeVal = new float[lookaheadFrames];

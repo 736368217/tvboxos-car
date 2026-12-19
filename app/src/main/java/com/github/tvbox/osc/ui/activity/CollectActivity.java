@@ -57,16 +57,14 @@ public class CollectActivity extends BaseActivity {
 
     @Override
     protected void init() {
-        HawkConfig.hotVodDelete = false;
         initView();
         initData();
     }
 
     private void toggleDelMode() {
         delMode = !delMode;
-        HawkConfig.hotVodDelete = delMode;
         if (mCollectAdapter != null) {
-            mCollectAdapter.notifyDataSetChanged();
+            mCollectAdapter.setDeleteMode(delMode);
         }
         if (tvDelete != null) {
             tvDelete.setText(delMode ? "完成" : "管理");
@@ -231,7 +229,10 @@ public class CollectActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
-        HawkConfig.hotVodDelete = false;
+        delMode = false;
+        if (mCollectAdapter != null) {
+            mCollectAdapter.setDeleteMode(false);
+        }
         loadSeq.incrementAndGet();
         if (collectAdapter == mCollectAdapter) {
             collectAdapter = null;

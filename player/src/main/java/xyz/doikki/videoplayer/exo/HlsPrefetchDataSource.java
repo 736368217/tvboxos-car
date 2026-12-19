@@ -204,6 +204,7 @@ public final class HlsPrefetchDataSource extends BaseDataSource {
             int toCopy = Math.min(length, playlistBytes.length - playlistPos);
             System.arraycopy(playlistBytes, playlistPos, buffer, offset, toCopy);
             playlistPos += toCopy;
+            bytesTransferred(toCopy);
             return toCopy;
         }
 
@@ -224,6 +225,7 @@ public final class HlsPrefetchDataSource extends BaseDataSource {
             if (segmentRemaining != C.LENGTH_UNSET) {
                 segmentRemaining -= n;
             }
+            bytesTransferred(n);
             return n;
         }
 

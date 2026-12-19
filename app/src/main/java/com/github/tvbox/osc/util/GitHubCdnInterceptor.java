@@ -72,7 +72,7 @@ public final class GitHubCdnInterceptor implements Interceptor {
         final String nodeHost;
         Route(String host) { nodeHost = host; }
     }
-    private static final class RetiredNode extends IOException {
+    private static final class RetiredNode extends java.net.ProtocolException {
         RetiredNode() { super("CDN redirect left the public GitHub route"); }
     }
     private static int bound(int caller, int limit) { return caller == 0 ? limit : Math.min(caller, limit); }
@@ -92,7 +92,7 @@ public final class GitHubCdnInterceptor implements Interceptor {
             boolean mirror = GitHubCdn.node(host) != null;
             if (mirror && !policy.available(host, origin)) continue;
             Request request = logical.newBuilder().url(url)
-                    .tag(Route.class, mirror ? new Route(host) : null)
+                    .tag(Route.class, new Route(host))
                     .removeHeader("Host").build();
             if (mirror) request = request.newBuilder().header("Cache-Control", "no-cache").build();
             Response response = null;
@@ -170,14 +170,16 @@ public final class GitHubCdnInterceptor implements Interceptor {
     private static boolean retired(Throwable error) {
         // Only TLS/identity failures justify a long retirement. Parking pages and unexpected
         // redirects get the ordinary cooldown so a single bad response can't remove a node.
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+        Throwable cause = error;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
             if (cause instanceof CertificateException || cause instanceof SSLPeerUnverifiedException) return true;
         }
         return false;
     }
     /** A caller-level deadline is not evidence that the mirror is unhealthy. */
     private static boolean callerDeadline(Throwable error) {
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+        Throwable cause = error;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
             if (cause instanceof java.net.SocketTimeoutException) return false;
             if (cause instanceof java.io.InterruptedIOException) return true;
         }
@@ -220,22 +222,32 @@ public final class GitHubCdnInterceptor implements Interceptor {
                 List<Certificate> peers = chain.connection().handshake().peerCertificates();
                 X509Certificate[] certificates = peers.toArray(new X509Certificate[0]);
                 for (X509Certificate certificate : certificates) certificate.checkValidity();
-                StrictTrust.MANAGER.checkServerTrusted(certificates, certificates[0].getPublicKey().getAlgorithm());
+                if (certificates.length == 0) throw new SSLPeerUnverifiedException("Missing CDN peer");
+                // Android Network Security Config uses per-domain trust. The two-argument
+                // checkServerTrusted cannot select that policy on API 32+.
+                StrictTrust.HOST_TRUST.checkServerTrusted(certificates,
+                        certificates[0].getPublicKey().getAlgorithm(), url.host());
+                if (!(chain.connection().socket() instanceof javax.net.ssl.SSLSocket)) {
+                    throw new SSLPeerUnverifiedException("Non-SSL CDN socket");
+                }
                 if (!StrictTrust.CLIENT.hostnameVerifier().verify(url.host(),
-                        chain.connection().socket() instanceof javax.net.ssl.SSLSocket
-                                ? ((javax.net.ssl.SSLSocket) chain.connection().socket()).getSession()
-                                : null)) {
+                        ((javax.net.ssl.SSLSocket) chain.connection().socket()).getSession())) {
                     throw new SSLPeerUnverifiedException("CDN hostname mismatch");
                 }
             } catch (CertificateException invalid) {
-                throw new IOException("Invalid CDN certificate", invalid);
+                // A certificate rejection isn't a transient I/O error. OkHttp must stop retrying
+                // this connection; the outer bounded route policy decides what happens next.
+                SSLPeerUnverifiedException rejected = new SSLPeerUnverifiedException("Invalid CDN certificate");
+                rejected.initCause(invalid);
+                throw rejected;
             }
             return chain.proceed(chain.request());
         }
     }
     private static final class StrictTrust {
         static final OkHttpClient CLIENT = new OkHttpClient();
-        static final X509TrustManager MANAGER = manager();
+        static final android.net.http.X509TrustManagerExtensions HOST_TRUST =
+                new android.net.http.X509TrustManagerExtensions(manager());
         private static X509TrustManager manager() {
             try {
                 TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());

@@ -13,7 +13,6 @@ public class HawkConfig {
     public static final String API_LINE_LIST = "api_line_list";
     public static final String API_LINE_SOURCE = "api_line_source";
     public static final String LIVE_API_HISTORY = "live_api_history";
-    public static final String EPG_HISTORY = "epg_history";
     public static final String HOME_API = "home_api";
     public static final String DEFAULT_PARSE = "parse_default";
     public static final String DEBUG_OPEN = "debug_open";
@@ -24,7 +23,6 @@ public class HawkConfig {
     public static final String PLAY_RENDER = "play_render"; //0 texture 2
     public static final String PLAY_SCALE = "play_scale"; //0 texture 2
     public static final String LIVE_PLAY_SCALE = "live_play_scale";
-    public static final String PLAY_TIME_STEP = "play_time_step"; //0 texture 2
     public static final String DOH_URL = "doh_url";
     public static final int DEFAULT_HOME_REC = 1;
     public static final String HOME_REC = "home_rec"; // 0 豆瓣热播 1 数据源推荐 2 历史
@@ -71,8 +69,6 @@ public class HawkConfig {
     public static final String BACK_MODE = "inapp_back_mode"; // 默认 edge（边缘拉出）
     public static final String BACK_MODE_EXPLICIT = "inapp_back_mode_explicit";
     public static final String BACK_POSITION_X = "inapp_back_x";
-    public static final String BACK_POSITION_Y = "inapp_back_y";
-    public static final String BACK_EDGE_POSITION_Y = "inapp_back_edge_y";
     public static final String BACK_SIDE = "inapp_back_side";
     /** @deprecated 方案 A 已取消悬浮球；仅保留常量用于把旧偏好归一化到新边缘手势。 */
     public static final String BACK_MODE_FLOATING = "floating";
@@ -80,27 +76,18 @@ public class HawkConfig {
     public static final String BACK_MODE_EDGE = "edge";
     /** 方案 A 备用：找回的旧返回杠（贴边圆角竖杠，短按返回）。 */
     public static final String BACK_MODE_BAR = "bar";
-    /** @deprecated 旧双模；方案 A 归一化到 edge。 */
-    public static final String BACK_MODE_BOTH = "both";
     /** @deprecated 旧贴边横滑；方案 A 归一化到 edge。 */
     public static final String BACK_MODE_SWIPE = "swipe";
-    public static final String BACK_SWIPE_TRIGGER_DP = "inapp_back_swipe_trigger"; // 40-140 dp
     public static final String BACK_SIDE_LEFT = "left";
     public static final String BACK_SIDE_RIGHT = "right";
     public static final String BACK_SIDE_BOTH = "both";
     public static final String BACK_LARGE = "inapp_back_large";
     public static final String BACK_HAPTIC = "inapp_back_haptic"; // 默认 true
-    public static final String BACK_HIDE_ON_ROOT = "inapp_back_hide_on_root"; // 默认 false
     public static final String BACK_EDGE_SKIN = "inapp_back_edge_skin";
     public static final String BACK_EDGE_SKIN_EXPLICIT = "inapp_back_skin_explicit";
     public static final String BACK_SKIN_TEARDROP = "teardrop";
     public static final String BACK_SKIN_CAPSULE = "capsule";
     public static final String BACK_HIDE_SECONDS = "hide_seconds"; // 4/6/8，0 = 常驻
-    // 返回杠外观（用户可配置）
-    public static final String BACK_BAR_WIDTH_DP = "inapp_back_bar_width";   // 可视宽度 dp
-    public static final String BACK_BAR_HEIGHT_DP = "inapp_back_bar_height"; // 可视高度 dp
-    public static final String BACK_BAR_COLOR = "inapp_back_bar_color";      // ARGB
-    public static final String BACK_BAR_ALPHA = "inapp_back_bar_alpha";      // 0-100
     public static final String HIFI_AUDIO = "hifi_audio"; // default 0
     public static final String VIDEO_ENHANCE = "video_enhance"; // 0 original, 1 vivid, 8..10 anime
     public static final String VIDEO_SR = "video_sr"; // legacy 0/1, kept in sync with VIDEO_SR_TIER
@@ -118,7 +105,6 @@ public class HawkConfig {
     // 音频属性对齐：显式声明 USAGE_MEDIA/CONTENT_TYPE_MOVIE，与音乐 App 走同一系统媒体通道。
     public static final String AUDIO_USAGE_MEDIA = "audio_usage_media"; // default true
     public static final String CABIN_AUDIO_DIAG = "cabin_audio_diag_enabled"; // default false: opt-in playback cabin recording + R2 upload
-    public static final String VEHICLE_SPEED_DIAG = "vehicle_speed_diag_enabled"; // default true: read-only CarPropertyManager speed probe
     public static final String BRIGHTNESS_GESTURE = "brightness_gesture"; // default false: brightness follows system
     // 应用内更新：启动静默检查 + 设置页手动检查
     public static final String UPDATE_AUTO_CHECK = "update_auto_check"; // default true
@@ -133,6 +119,4 @@ public class HawkConfig {
     public static final String HOME_ENTRY_SEARCH = "home_entry_search";
     public static final String HOME_ENTRY_PUSH = "home_entry_push";
     public static final String HOME_ENTRY_FAVORITE = "home_entry_favorite";
-    public static final String HOME_ENTRY_SETTING = "home_entry_setting";
-    public static boolean hotVodDelete;
 }

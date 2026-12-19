@@ -88,14 +88,18 @@ public final class PythonHttp {
                 requestBody = RequestBody.create(mediaType, body);
             }
             Request request = builder.method(method, requestBody).build();
-            okhttp3.OkHttpClient client = com.github.catvod.net.OkHttp.client()
+            okhttp3.OkHttpClient.Builder clientBuilder = com.github.catvod.net.OkHttp.client()
                     .newBuilder()
-                    .connectTimeout(Math.max(0, connectTimeoutMs), TimeUnit.MILLISECONDS)
-                    .readTimeout(Math.max(0, readTimeoutMs), TimeUnit.MILLISECONDS)
-                    .writeTimeout(Math.max(0, readTimeoutMs), TimeUnit.MILLISECONDS)
                     .followRedirects(followRedirects)
-                    .followSslRedirects(followRedirects)
-                    .build();
+                    .followSslRedirects(followRedirects);
+            if (connectTimeoutMs > 0) {
+                clientBuilder.connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS);
+            }
+            if (readTimeoutMs > 0) {
+                clientBuilder.readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS);
+                clientBuilder.writeTimeout(readTimeoutMs, TimeUnit.MILLISECONDS);
+            }
+            okhttp3.OkHttpClient client = clientBuilder.build();
             try (Response response = client.newCall(request).execute()) {
                 result.put("status_code", response.code());
                 result.put("reason", response.message());

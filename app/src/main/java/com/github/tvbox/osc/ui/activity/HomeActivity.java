@@ -62,7 +62,6 @@ import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
-import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -770,12 +769,9 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         // 如果处于 VOD 删除模式，则退出该模式并刷新界面
-        if (HawkConfig.hotVodDelete) {
-            HawkConfig.hotVodDelete = false;
-            UserFragment uf = getUserFragment();
-            if (uf != null) {
-                uf.notifyHotAdapterChanged();
-            }
+        UserFragment uf = getUserFragment();
+        if (uf != null && uf.isHotDeleteMode()) {
+            uf.exitHotDeleteMode();
             return;
         }
 

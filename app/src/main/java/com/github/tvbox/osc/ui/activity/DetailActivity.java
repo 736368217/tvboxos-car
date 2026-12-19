@@ -52,7 +52,6 @@ import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
-import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.SearchHelper;
 import com.github.tvbox.osc.util.SubtitleHelper;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
@@ -155,7 +154,11 @@ public class DetailActivity extends BaseActivity {
     private int qualityPosition;
     boolean showPreview = Hawk.get(HawkConfig.SHOW_PREVIEW, true);; // true 开启 false 关闭
 
-    private LinearSmoothScroller smoothScroller;
+    private static final ExecutorService DETAIL_IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "detail-room-io");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -217,17 +220,6 @@ public class DetailActivity extends BaseActivity {
         this.mGridViewLayoutMgr = new V7GridLayoutManager(this.mContext, 6);
         mGridView.setLayoutManager(this.mGridViewLayoutMgr);
 //        mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 0, false));
-
-        smoothScroller = new LinearSmoothScroller(mContext) {
-            @Override
-            protected float calculateSpeedPerPixel(DisplayMetrics displayMetrics) {
-                return 100f / displayMetrics.densityDpi;
-            }
-            @Override
-            public PointF computeScrollVectorForPosition(int targetPosition) {
-                return mGridViewLayoutMgr.computeScrollVectorForPosition(targetPosition);
-            }
-        };
 
         seriesAdapter = new SeriesAdapter(this.mGridViewLayoutMgr);
         mGridView.setAdapter(seriesAdapter);
@@ -375,12 +367,14 @@ public class DetailActivity extends BaseActivity {
             public void onClick(View v) {
                 if (vodInfo == null) return;
                 String text = tvCollect.getText().toString();
+                final String collectSourceKey = sourceKey;
+                final VodInfo collectVodInfo = vodInfo;
                 if ("加入收藏".equals(text)) {
-                    RoomDataManger.insertVodCollect(sourceKey, vodInfo);
+                    DETAIL_IO_EXECUTOR.execute(() -> RoomDataManger.insertVodCollect(collectSourceKey, collectVodInfo));
                     Toast.makeText(DetailActivity.this, "已加入收藏夹", Toast.LENGTH_SHORT).show();
                     updateCollectButton(true);
                 } else {
-                    RoomDataManger.deleteVodCollect(sourceKey, vodInfo);
+                    DETAIL_IO_EXECUTOR.execute(() -> RoomDataManger.deleteVodCollect(collectSourceKey, collectVodInfo));
                     Toast.makeText(DetailActivity.this, "已移除收藏夹", Toast.LENGTH_SHORT).show();
                     updateCollectButton(false);
                 }
@@ -648,14 +642,24 @@ public class DetailActivity extends BaseActivity {
         if (selTv != null) selTv.setTextColor(getResources().getColor(R.color.color_02F8E1));
     }
 
-    void customSeriesScrollPos(int targetPos)
-    {
-        if (targetPos < 0) return;
-        mGridViewLayoutMgr.scrollToPositionWithOffset(targetPos>10?targetPos - 10:0, 0);
+    void customSeriesScrollPos(int targetPos) {
+        if (targetPos < 0 || isFinishing() || isDestroyed() || mGridView == null || mGridViewLayoutMgr == null) return;
+        mGridViewLayoutMgr.scrollToPositionWithOffset(targetPos > 10 ? targetPos - 10 : 0, 0);
         mGridView.postDelayed(() -> {
-            this.smoothScroller.setTargetPosition(targetPos);
-            mGridViewLayoutMgr.startSmoothScroll(smoothScroller);
-            mGridView.smoothScrollToPosition(targetPos);
+            if (isFinishing() || isDestroyed() || mGridViewLayoutMgr == null) return;
+            LinearSmoothScroller scroller = new LinearSmoothScroller(mContext) {
+                @Override
+                protected float calculateSpeedPerPixel(DisplayMetrics displayMetrics) {
+                    return 100f / displayMetrics.densityDpi;
+                }
+
+                @Override
+                public PointF computeScrollVectorForPosition(int targetPosition) {
+                    return mGridViewLayoutMgr.computeScrollVectorForPosition(targetPosition);
+                }
+            };
+            scroller.setTargetPosition(targetPos);
+            mGridViewLayoutMgr.startSmoothScroll(scroller);
         }, 50);
     }
 
@@ -1839,14 +1843,6 @@ public class DetailActivity extends BaseActivity {
         return currentSeries != null && previewSeries != null && TextUtils.equals(currentSeries.url, previewSeries.url);
     }
 
-    private int findSameEpisodeIndex(VodInfo.VodSeries currentSeries, List<VodInfo.VodSeries> targetList, int fallbackIndex) {
-        if (targetList == null || targetList.isEmpty()) {
-            return 0;
-        }
-        int matchedIndex = findMatchingEpisodeIndex(currentSeries, targetList);
-        return matchedIndex >= 0 ? matchedIndex : Math.max(0, Math.min(fallbackIndex, targetList.size() - 1));
-    }
-
     private int findMatchingEpisodeIndex(VodInfo.VodSeries currentSeries, List<VodInfo.VodSeries> targetList) {
         if (targetList == null || targetList.isEmpty()) {
             return -1;
@@ -1935,13 +1931,20 @@ public class DetailActivity extends BaseActivity {
         // 订阅详情接口曾返回挂在 API 域名下的 404 封面地址；写库前统一修到图片 CDN，
         // 避免「看一次就多一条永远没封面的历史」。
         vodInfo.pic = com.github.tvbox.osc.cache.CoverBinder.repairUrl(vodInfo.pic);
-        RoomDataManger.insertVodRecord(sourceKey, vodInfo);
-        // 写历史的同时补一次封面缓存：老记录（本次改动前产生的最多）也会被逐步补齐。
-        if (!TextUtils.isEmpty(vodInfo.pic)) {
-            com.github.tvbox.osc.cache.CoverStore.remember(mContext,
-                    DefaultConfig.checkReplaceProxy(vodInfo.pic), vodInfo.name, sourceKey);
-        }
-        EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HISTORY_REFRESH));
+        final String recordSourceKey = sourceKey;
+        final VodInfo recordVodInfo = vodInfo;
+        final String recordPic = vodInfo.pic;
+        final String recordName = vodInfo.name;
+        final android.content.Context appCtx = getApplicationContext();
+        DETAIL_IO_EXECUTOR.execute(() -> {
+            RoomDataManger.insertVodRecord(recordSourceKey, recordVodInfo);
+            // 写历史的同时补一次封面缓存：老记录（本次改动前产生的最多）也会被逐步补齐。
+            if (!TextUtils.isEmpty(recordPic)) {
+                com.github.tvbox.osc.cache.CoverStore.remember(appCtx,
+                        DefaultConfig.checkReplaceProxy(recordPic), recordName, recordSourceKey);
+            }
+            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_HISTORY_REFRESH));
+        });
     }
 
     /**

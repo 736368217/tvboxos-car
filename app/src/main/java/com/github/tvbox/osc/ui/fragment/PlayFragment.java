@@ -113,7 +113,6 @@ import java.net.URLEncoder;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -168,7 +167,6 @@ public class PlayFragment extends BaseLazyFragment {
     private final List<Cue> exoCues = new ArrayList<>();
     private boolean exoInternalSubtitle;
 
-    private final long videoDuration = -1;
 
     @Override
     protected int getLayoutResID() {
@@ -461,8 +459,7 @@ public class PlayFragment extends BaseLazyFragment {
 
             @Override
             public void prepared() {
-                initSubtitleView();
-                if (mVideoView != null) mVideoView.prepared();
+                initSubtitleView(); // MyVideoView.onPrepared owns video and audio setup.
             }
             @Override
             public void startPlayUrl(String url, HashMap<String, String> headers) {
@@ -532,7 +529,7 @@ public class PlayFragment extends BaseLazyFragment {
         String local = ControlManager.get().getAddress(true);
         String server = ControlManager.get().getAddress(false);
         if (!TextUtils.isEmpty(local) && !TextUtils.isEmpty(server) && url.startsWith(local)) {
-            return server + url.substring(local.length());
+            return com.github.tvbox.osc.server.RemoteServer.castUrl(server + url.substring(local.length()));
         }
         return url;
     }
@@ -558,6 +555,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void selectMySubtitle() throws Exception {
+        if (!isAdded() || getActivity() == null || mVideoView == null || mController == null) return;
         SubtitleDialog subtitleDialog = new SubtitleDialog(getActivity());
         AbstractPlayer mediaPlayer = mVideoView.getMediaPlayer();
         boolean hasInternal = mController.mSubtitleView.hasInternal || hasExoInternalSubtitle(mediaPlayer);
@@ -614,6 +612,7 @@ public class PlayFragment extends BaseLazyFragment {
                         requireActivity().runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
+                                if (!isAdded() || getView() == null || mController == null) return;
                                 String zimuUrl = subtitle.getUrl();
                                 LOG.i("echo-Remote Subtitle Url: " + zimuUrl);
                                 setSubtitle(zimuUrl);//设置字幕
@@ -622,10 +621,11 @@ public class PlayFragment extends BaseLazyFragment {
                         });
                     }
                 });
-                if(mVodInfo.playFlag.contains("Ali")||mVodInfo.playFlag.contains("parse")){
-                    searchSubtitleDialog.setSearchWord(mVodInfo.playNote);
-                }else {
-                    searchSubtitleDialog.setSearchWord(mVodInfo.name);
+                String playFlag = mVodInfo != null && mVodInfo.playFlag != null ? mVodInfo.playFlag : "";
+                if (playFlag.contains("Ali") || playFlag.contains("parse")) {
+                    searchSubtitleDialog.setSearchWord(mVodInfo.playNote != null ? mVodInfo.playNote : "");
+                } else {
+                    searchSubtitleDialog.setSearchWord(mVodInfo != null && mVodInfo.name != null ? mVodInfo.name : "");
                 }
                 searchSubtitleDialog.show();
             }
@@ -652,10 +652,12 @@ public class PlayFragment extends BaseLazyFragment {
 
     @SuppressLint("UseCompatLoadingForColorStateLists")
     void setSubtitleViewTextStyle(int style) {
+        android.content.Context ctx = getContext();
+        if (ctx == null || mController == null || mController.mSubtitleView == null) return;
         if (style == 0) {
-            mController.mSubtitleView.setTextColor(getContext().getResources().getColorStateList(R.color.color_FFFFFF));
+            mController.mSubtitleView.setTextColor(ctx.getResources().getColorStateList(R.color.color_FFFFFF));
         } else if (style == 1) {
-            mController.mSubtitleView.setTextColor(getContext().getResources().getColorStateList(R.color.color_FFB6C1));
+            mController.mSubtitleView.setTextColor(ctx.getResources().getColorStateList(R.color.color_FFB6C1));
         }
     }
 
@@ -666,6 +668,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void selectMyAudioTrack() {
+        if (!isAdded() || getActivity() == null || mVideoView == null || mController == null) return;
         AbstractPlayer mediaPlayer = mVideoView.getMediaPlayer();
         TrackInfo trackInfo = null;
         if (mediaPlayer instanceof IjkMediaPlayer) {
@@ -726,6 +729,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void selectMyVideoTrack() {
+        if (!isAdded() || getActivity() == null || mVideoView == null || mController == null) return;
         AbstractPlayer mediaPlayer = mVideoView.getMediaPlayer();
         TrackInfo trackInfo = null;
         if (mediaPlayer instanceof IjkMediaPlayer) {
@@ -787,6 +791,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void selectMyInternalSubtitle() {
+        if (!isAdded() || getActivity() == null || mVideoView == null || mController == null) return;
         AbstractPlayer mediaPlayer = mVideoView.getMediaPlayer();
         TrackInfo trackInfo = null;
         if (mediaPlayer instanceof IjkMediaPlayer) {
@@ -955,6 +960,7 @@ public class PlayFragment extends BaseLazyFragment {
         requireActivity().runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (!isAdded() || getView() == null) return;
                 hideTip();
             }
         });
@@ -991,6 +997,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
+        if (TextUtils.isEmpty(url)) return;
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             final String rawUrl = url;
             mHandler.post(() -> {
@@ -1920,7 +1927,9 @@ public class PlayFragment extends BaseLazyFragment {
                     stopParse();
                     initParseLoadFound();
                     if(mVideoView!=null) mVideoView.release();
-                    playUrl(webPlayUrl, webHeaderMap);
+                    String targetUrl = (isM3u8ProxyUrl(webPlayUrl) && !TextUtils.isEmpty(m3u8SourceUrl))
+                            ? m3u8SourceUrl : webPlayUrl;
+                    playUrl(targetUrl, webHeaderMap);
                     return true;
                 }
             }
@@ -2126,14 +2135,15 @@ public class PlayFragment extends BaseLazyFragment {
 
     void autoRetryFromLoadFoundVideoUrls() {
         String videoUrl = loadFoundVideoUrls.poll();
+        if (TextUtils.isEmpty(videoUrl)) return;
         HashMap<String,String> header = loadFoundVideoUrlsHeader.get(videoUrl);
         playUrl(videoUrl, header);
     }
 
     void initParseLoadFound() {
         loadFoundCount.set(0);
-        loadFoundVideoUrls = new LinkedList<String>();
-        loadFoundVideoUrlsHeader = new HashMap<String, HashMap<String, String>>();
+        loadFoundVideoUrls.clear();
+        loadFoundVideoUrlsHeader.clear();
     }
 
     public void setPlayTitle(boolean show)
@@ -2838,9 +2848,9 @@ public class PlayFragment extends BaseLazyFragment {
     // webview
     private XWalkView mXwalkWebView;
     private WebView mSysWebView;
-    private final Map<String, Boolean> loadedUrls = new HashMap<>();
-    private LinkedList<String> loadFoundVideoUrls = new LinkedList<>();
-    private HashMap<String, HashMap<String, String>> loadFoundVideoUrlsHeader = new HashMap<>();
+    private final Map<String, Boolean> loadedUrls = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedQueue<String> loadFoundVideoUrls = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, HashMap<String, String>> loadFoundVideoUrlsHeader = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicInteger loadFoundCount = new AtomicInteger(0);
 
     void loadWebView(String url) {
@@ -3143,17 +3153,22 @@ public class PlayFragment extends BaseLazyFragment {
 
             if (!ad) {
                 if (checkVideoFormat(url)) {
-                    loadFoundVideoUrls.add(url);
-                    loadFoundVideoUrlsHeader.put(url, headers);
-                    LOG.i("echo-loadFoundVideoUrl:" + url );
+                    final String matchedUrl = url;
+                    loadFoundVideoUrls.add(matchedUrl);
+                    if (headers != null) {
+                        loadFoundVideoUrlsHeader.put(matchedUrl, headers);
+                    }
+                    LOG.i("echo-loadFoundVideoUrl:" + matchedUrl);
                     if (loadFoundCount.incrementAndGet() == 1) {
                         stopLoadWebView(false);
                         SuperParse.stopJsonJx();
-                        url = loadFoundVideoUrls.poll();
+                        loadFoundVideoUrls.remove(matchedUrl);
                         mHandler.removeMessages(MSG_PARSE_TIMEOUT);
-                        String cookie = CookieManager.getInstance().getCookie(url);
-                        if(!TextUtils.isEmpty(cookie))headers.put("Cookie", " " + cookie);//携带cookie
-                        playUrl(url, headers);
+                        String cookie = CookieManager.getInstance().getCookie(matchedUrl);
+                        if (!TextUtils.isEmpty(cookie) && headers != null) {
+                            headers.put("Cookie", " " + cookie);//携带cookie
+                        }
+                        playUrl(matchedUrl, headers);
                     }
                 }
             }
@@ -3333,17 +3348,18 @@ public class PlayFragment extends BaseLazyFragment {
                             }
                         }
                     }
-                    loadFoundVideoUrls.add(url);
-                    loadFoundVideoUrlsHeader.put(url, webHeaders);
-                    LOG.i("echo-loadFoundVideoUrl:" + url );
+                    final String matchedUrl = url;
+                    loadFoundVideoUrls.add(matchedUrl);
+                    loadFoundVideoUrlsHeader.put(matchedUrl, webHeaders);
+                    LOG.i("echo-loadFoundVideoUrl:" + matchedUrl);
                     if (loadFoundCount.incrementAndGet() == 1) {
                         stopLoadWebView(false);
                         SuperParse.stopJsonJx();
                         mHandler.removeMessages(MSG_PARSE_TIMEOUT);
-                        url = loadFoundVideoUrls.poll();
-                        String cookie = CookieManager.getInstance().getCookie(url);
-                        if(!TextUtils.isEmpty(cookie))webHeaders.put("Cookie", " " + cookie);//携带cookie
-                        playUrl(url, webHeaders);
+                        loadFoundVideoUrls.remove(matchedUrl);
+                        String cookie = CookieManager.getInstance().getCookie(matchedUrl);
+                        if (!TextUtils.isEmpty(cookie)) webHeaders.put("Cookie", " " + cookie);//携带cookie
+                        playUrl(matchedUrl, webHeaders);
                     }
                 }
             }

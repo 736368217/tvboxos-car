@@ -74,17 +74,17 @@ public class ApiConfig {
     private static ApiConfig instance;
     private final Object sourceLock = new Object();
     private final LinkedHashMap<String, SourceBean> sourceBeanList;
-    private SourceBean mHomeSource;
+    private volatile SourceBean mHomeSource;
     private ParseBean mDefaultParse;
     private final List<LiveChannelGroup> liveChannelGroupList;
     private final List<ParseBean> parseBeanList;
     private List<String> vipParseFlags;
     private Map<String,String> myHosts;
     private List<IJKCode> ijkCodes;
-    private String spider = null;
-    private String currentPyKey = "";
-    private String currentLivePyKey = "";
-    private String currentPlaySourceKey = "";
+    private volatile String spider = null;
+    private volatile String currentPyKey = "";
+    private volatile String currentLivePyKey = "";
+    private volatile String currentPlaySourceKey = "";
     private String loadedLiveConfigUrl = "";
     public String wallpaper = "";
     private String danmaku = "";
@@ -249,13 +249,13 @@ public class ApiConfig {
                 try {
 //                            LOG.longI("echo-ConfigJson", json);
                     if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                        FileUtils.saveCache(cache,json);
+                        configLoadExecutor.execute(() -> FileUtils.saveCache(cache, json));
                         loadConfig(false, callback, activity);
                         return;
                     }
                     clearApiLinesIfUnmatched(apiUrl);
                     parseJson(apiUrl, json);
-                    FileUtils.saveCache(cache,json);
+                    configLoadExecutor.execute(() -> FileUtils.saveCache(cache, json));
                     callback.success();
                 } catch (Throwable th) {
                     th.printStackTrace();
@@ -266,19 +266,33 @@ public class ApiConfig {
             @Override
             public void error(String error) {
                 if (cache.exists()) {
-                    try {
-                        String json = readConfigFile(cache);
-                        if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                            loadConfig(false, callback, activity);
-                            return;
+                    configLoadExecutor.execute(() -> {
+                        String cachedJson = null;
+                        try {
+                            cachedJson = readConfigFile(cache);
+                        } catch (Throwable th) {
+                            th.printStackTrace();
                         }
-                        clearApiLinesIfUnmatched(apiUrl);
-                        parseJson(apiUrl, json);
-                        callback.success();
-                        return;
-                    } catch (Throwable th) {
-                        th.printStackTrace();
-                    }
+                        final String json = cachedJson;
+                        mainHandler.post(() -> {
+                            if (json != null) {
+                                try {
+                                    if (switchApiCollectionIfNeeded(apiUrl, json)) {
+                                        loadConfig(false, callback, activity);
+                                        return;
+                                    }
+                                    clearApiLinesIfUnmatched(apiUrl);
+                                    parseJson(apiUrl, json);
+                                    callback.success();
+                                    return;
+                                } catch (Throwable th) {
+                                    th.printStackTrace();
+                                }
+                            }
+                            callback.error("拉取配置失败\n" + error);
+                        });
+                    });
+                    return;
                 }
                 callback.error("拉取配置失败\n" + error);
             }
@@ -296,21 +310,23 @@ public class ApiConfig {
         fetchConfigAsync(apiUrl, resolved.url, resolved.key, new ConfigFetchCallback() {
             @Override
             public void success(String json) {
-                try {
-                    if (!parseApiCollection(json).isEmpty()) {
-                        LOG.i("echo-config cache refresh skipped: api collection");
-                        return;
+                configLoadExecutor.execute(() -> {
+                    try {
+                        if (!parseApiCollection(json).isEmpty()) {
+                            LOG.i("echo-config cache refresh skipped: api collection");
+                            return;
+                        }
+                        String cached = cache.exists() ? readConfigFile(cache).trim() : "";
+                        if (cached.equals(json.trim())) {
+                            LOG.i("echo-config cache unchanged");
+                            return;
+                        }
+                        FileUtils.saveCache(cache, json);
+                        LOG.i("echo-config cache refreshed");
+                    } catch (Throwable th) {
+                        LOG.e("echo-config cache refresh failed: " + th.getMessage());
                     }
-                    String cached = cache.exists() ? readConfigFile(cache).trim() : "";
-                    if (cached.equals(json.trim())) {
-                        LOG.i("echo-config cache unchanged");
-                        return;
-                    }
-                    FileUtils.saveCache(cache, json);
-                    LOG.i("echo-config cache refreshed");
-                } catch (Throwable th) {
-                    LOG.e("echo-config cache refresh failed: " + th.getMessage());
-                }
+                });
             }
 
             @Override
@@ -356,7 +372,7 @@ public class ApiConfig {
                         return;
                     }
                     loadedLiveConfigUrl = liveApiUrl;
-                    FileUtils.saveCache(live_cache, json);
+                    configLoadExecutor.execute(() -> FileUtils.saveCache(live_cache, json));
                     callback.success();
                 } catch (Throwable th) {
                     th.printStackTrace();
@@ -443,7 +459,9 @@ public class ApiConfig {
                             .build();
                     okhttp3.OkHttpClient client = OkGoHelper.getDefaultClient();
                     if (client == null) client = com.github.catvod.net.OkHttp.client();
-                    response = client.newCall(request).execute();
+                    okhttp3.Call call = client.newCall(request);
+                    call.timeout().timeout(30, java.util.concurrent.TimeUnit.SECONDS);
+                    response = call.execute();
                     if (!response.isSuccessful()) {
                         error = "HTTP " + response.code();
                     } else if (response.body() == null) {
@@ -498,7 +516,7 @@ public class ApiConfig {
         });
     }
 
-    private void downloadJarAsync(String url, boolean isJarInImg, File cache, JarDownloadCallback callback) {
+    private void downloadJarAsync(String url, boolean isJarInImg, File cache, String expected, JarDownloadCallback callback) {
         jarLoadExecutor.execute(new Runnable() {
             @Override
             public void run() {
@@ -518,14 +536,15 @@ public class ApiConfig {
                             .build();
                     okhttp3.OkHttpClient client = OkGoHelper.getDefaultClient();
                     if (client == null) client = com.github.catvod.net.OkHttp.client();
-                    response = client.newCall(request).execute();
+                    okhttp3.Call call = client.newCall(request);
+                    call.timeout().timeout(30, java.util.concurrent.TimeUnit.SECONDS);
+                    response = call.execute();
                     if (!response.isSuccessful()) {
                         error = "HTTP " + response.code();
                     } else if (response.body() == null) {
                         error = "empty body";
                     } else if (isJarInImg) {
                         String respData = response.body().string();
-                        LOG.i("echo---jar Response: " + respData);
                         byte[] imgJar = getImgJar(respData);
                         if (imgJar == null || imgJar.length == 0) {
                             error = "empty img jar";
@@ -535,20 +554,16 @@ public class ApiConfig {
                             outputStream.flush();
                             closeQuietly(outputStream);
                             outputStream = null;
-                            result = replaceCache(temp, cache);
+                            result = com.github.catvod.crawler.ModuleCache.commit(temp, cache, expected);
                         }
                     } else {
                         inputStream = response.body().byteStream();
                         outputStream = new FileOutputStream(temp);
-                        byte[] buffer = new byte[16384];
-                        int bytesRead;
-                        while ((bytesRead = inputStream.read(buffer)) != -1) {
-                            outputStream.write(buffer, 0, bytesRead);
-                        }
+                        com.github.catvod.crawler.ModuleCache.copy(inputStream, outputStream);
                         outputStream.flush();
                         closeQuietly(outputStream);
                         outputStream = null;
-                        result = replaceCache(temp, cache);
+                        result = com.github.catvod.crawler.ModuleCache.commit(temp, cache, expected);
                     }
                 } catch (Throwable th) {
                     error = th.getMessage();
@@ -570,17 +585,6 @@ public class ApiConfig {
         });
     }
 
-    private File replaceCache(File temp, File cache) throws IOException {
-        if (cache.exists() && !cache.delete()) {
-            LOG.i("echo---delete old jar cache failed:" + cache.getAbsolutePath());
-        }
-        if (!temp.renameTo(cache)) {
-            FileUtils.copyFile(temp, cache);
-            temp.delete();
-        }
-        return cache;
-    }
-
     private void closeQuietly(java.io.Closeable closeable) {
         try {
             if (closeable != null) closeable.close();
@@ -589,14 +593,22 @@ public class ApiConfig {
     }
 
     private void loadJar(boolean useCache, String spider, LoadConfigCallback callback, int retryCount) {
+        if (TextUtils.isEmpty(spider)) {
+            callback.error("spider为空");
+            return;
+        }
         String[] urls = spider.split(";md5;");
-        String jarUrl = urls[0];
+        String jarUrl = urls.length > 0 ? urls[0] : "";
+        if (TextUtils.isEmpty(jarUrl)) {
+            callback.error("spider为空");
+            return;
+        }
         String md5 = urls.length > 1 ? urls[1].trim() : "";
         File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/csp/"+MD5.string2MD5(jarUrl)+".jar");
 
         if (!md5.isEmpty() || useCache) {
-            if (cache.exists() && (useCache || MD5.getFileMd5(cache).equalsIgnoreCase(md5))) {
-                if (cache.exists()) {
+            if (cache.exists()) {
+                if (useCache && md5.isEmpty()) {
                     loadJarAsync(cache, new JarLoadCallback() {
                         @Override
                         public void complete(boolean success) {
@@ -609,15 +621,36 @@ public class ApiConfig {
                     });
                     return;
                 }
-                if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
-                } else {
-                    callback.error("md5缓存失效");
-                }
+                final String finalJarUrl = jarUrl;
+                jarLoadExecutor.execute(() -> {
+                    boolean md5Match = false;
+                    try {
+                        md5Match = MD5.getFileMd5(cache).equalsIgnoreCase(md5);
+                    } catch (Throwable ignored) {
+                    }
+                    final boolean matched = md5Match;
+                    LOG.i("echo-module-cache matched=" + matched + " checksumLength=" + md5.length());
+                    mainHandler.post(() -> {
+                        if (matched) {
+                            loadJarAsync(cache, new JarLoadCallback() {
+                                @Override
+                                public void complete(boolean success) {
+                                    if (success) {
+                                        callback.success();
+                                    } else {
+                                        callback.error("md5缓存失效");
+                                    }
+                                }
+                            });
+                        } else {
+                            startDownloadJar(finalJarUrl, spider, cache, callback, retryCount);
+                        }
+                    });
+                });
                 return;
             }
-        }else {
-            if (Boolean.parseBoolean(jarCache) && cache.exists() && !FileUtils.isWeekAgo(cache)) {
+        } else {
+            if (retryCount == 0 && Boolean.parseBoolean(jarCache) && cache.exists() && !FileUtils.isWeekAgo(cache)) {
                 LOG.i("echo-load jar jarCache:"+jarUrl);
                 if (cache.exists()) {
                     loadJarAsync(cache, new JarLoadCallback() {
@@ -626,7 +659,7 @@ public class ApiConfig {
                             if (success) {
                                 callback.success();
                             } else {
-                                loadJar(false, spider, callback, retryCount);
+                                startDownloadJar(jarUrl, spider, cache, callback, retryCount);
                             }
                         }
                     });
@@ -639,17 +672,23 @@ public class ApiConfig {
             }
         }
 
+        startDownloadJar(jarUrl, spider, cache, callback, retryCount);
+    }
+
+    private void startDownloadJar(String jarUrl, final String spider, final File cache, final LoadConfigCallback callback, final int retryCount) {
         boolean isJarInImg = jarUrl.startsWith("img+");
         jarUrl = jarUrl.replace("img+", "");
-        LOG.i("echo-load jar start:"+jarUrl);
+        LOG.i("echo-load jar start attempt=" + (retryCount + 1));
         final String requestUrl = jarUrl;
-        downloadJarAsync(requestUrl, isJarInImg, cache, new JarDownloadCallback() {
+        String[] fields = spider.split(";md5;", 2);
+        final String expected = fields.length > 1 ? fields[1].trim() : "";
+        downloadJarAsync(requestUrl, isJarInImg, cache, expected, new JarDownloadCallback() {
             private boolean retryLoad(String reason) {
                 if (retryCount >= LOAD_JAR_MAX_RETRY) return false;
-                if (cache.exists() && !cache.delete()) {
+                if ("loader_false".equals(reason) && cache.exists() && !cache.delete()) {
                     LOG.i("echo---delete bad jar cache failed:" + cache.getAbsolutePath());
                 }
-                LOG.i("echo---retry load jar reason:" + reason + " url:" + requestUrl + " retry:" + (retryCount + 1));
+                LOG.i("echo---retry load jar reason:" + reason + " retry:" + (retryCount + 1));
                 loadJar(false, spider, callback, retryCount+1);
                 return true;
             }
@@ -673,9 +712,9 @@ public class ApiConfig {
                     return;
                 }
                 if (!TextUtils.isEmpty(error)) {
-                    LOG.i("echo---jar Request failed: " + error);
+                    LOG.i("echo---jar request failed attempt=" + (retryCount + 1));
                 }
-                if (cache.exists()) {
+                if (expected.isEmpty() && cache.exists()) {
                     loadJarAsync(cache, new JarLoadCallback() {
                         @Override
                         public void complete(boolean success) {
@@ -1500,7 +1539,7 @@ public class ApiConfig {
         }
     }
 
-    private String currentLiveSpider;
+    private volatile String currentLiveSpider;
     public void setLiveJar(String liveJar)
     {
         if(liveJar.contains(".py")){

@@ -1,2 +1,0 @@
-#!/bin/sh
-find /var/lib/tvbox-diag/logs/tvboxos-car-2880 -type f -mtime +14 ! -name '*latest.json' -delete

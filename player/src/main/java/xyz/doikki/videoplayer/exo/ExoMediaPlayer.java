@@ -41,6 +41,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     protected SimpleExoPlayer mInternalPlayer;
     protected MediaSource mMediaSource;
     protected ExoMediaSourceHelper mMediaSourceHelper;
+    protected final HlsSession hlsSession = new HlsSession();
 
     private PlaybackParameters mSpeedPlaybackParameters;
 
@@ -127,7 +128,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         currentPlayPath = path;
         currentHeaders = copyHeaders(headers);
         mRetriedAsHls = false;
-        mMediaSource = mMediaSourceHelper.getMediaSource(path, copyHeaders(currentHeaders));
+        mMediaSource = mMediaSourceHelper.getMediaSource(hlsSession, path, copyHeaders(currentHeaders));
     }
 
     @Override
@@ -151,9 +152,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void stop() {
-        if (mMediaSourceHelper != null) {
-            mMediaSourceHelper.closeActivePrefetch();
-        }
+        closeOwnedPrefetch();
         if (mInternalPlayer == null)
             return;
         mInternalPlayer.stop();
@@ -175,9 +174,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void reset() {
-        if (mMediaSourceHelper != null) {
-            mMediaSourceHelper.closeActivePrefetch();
-        }
+        closeOwnedPrefetch();
         if (mInternalPlayer != null) {
             mInternalPlayer.stop();
             mInternalPlayer.clearMediaItems();
@@ -216,9 +213,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void release() {
-        if (mMediaSourceHelper != null) {
-            mMediaSourceHelper.closeActivePrefetch();
-        }
+        closeOwnedPrefetch();
         if (mInternalPlayer != null) {
             mInternalPlayer.removeListener(this);
             mInternalPlayer.release();
@@ -359,7 +354,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         long resumePos = wasPreparing ? getStartPosition() : Math.max(0L, mInternalPlayer.getCurrentPosition());
         mRetriedAsHls = true;
         Log.i("Tvbox-runtime", "echo-Exo retry as HLS: " + currentPlayPath + " resumePos=" + resumePos);
-        mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, copyHeaders(currentHeaders));
+        mMediaSource = mMediaSourceHelper.getHlsMediaSource(hlsSession, currentPlayPath, copyHeaders(currentHeaders));
         mIsPreparing = true;
         mInternalPlayer.setMediaSource(mMediaSource, resumePos);
         if (wasPreparing) {
@@ -405,6 +400,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 || errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
                 || errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
                 || errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED;
+    }
+
+    private void closeOwnedPrefetch() {
+        hlsSession.closeActivePrefetch();
     }
 
     private Map<String, String> copyHeaders(Map<String, String> headers) {

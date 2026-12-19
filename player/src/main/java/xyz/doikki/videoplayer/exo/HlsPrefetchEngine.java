@@ -430,7 +430,9 @@ public final class HlsPrefetchEngine {
         this.requestHeaders = headers != null ? new HashMap<>(headers) : Collections.emptyMap();
         this.segments = parsed;
         this.urlToIndex = indexMap;
-        this.currentIndex.set(0);
+        // Keep currentIndex at -1 until first acquireSegment() so worker finally does not
+        // expand INITIAL_ATTACH_PREFETCH=2 to full windowAhead before a resumed seek arrives.
+        this.currentIndex.set(-1);
 
         log("attach segments=" + parsed.size() + " window=" + windowAhead
                 + " workers=" + maxWorkers + " capMB=" + (maxCacheBytes / (1024 * 1024))
@@ -454,7 +456,14 @@ public final class HlsPrefetchEngine {
 
     public int lookupIndex(String url) {
         if (url == null) return -1;
-        Integer idx = urlToIndex.get(url);
+        Map<String, Integer> map = this.urlToIndex;
+        Integer idx = map.get(url);
+        if (idx == null) {
+            String sanitized = HlsVodPlaylistParser.sanitizeForUri(url);
+            if (!sanitized.equals(url)) {
+                idx = map.get(sanitized);
+            }
+        }
         if (idx == null || bypassedIndices.contains(idx)) return -1;
         return idx;
     }
@@ -464,27 +473,39 @@ public final class HlsPrefetchEngine {
      */
     public SegmentEntry acquireSegment(String url) {
         if (closed.get() || url == null) return null;
-        Integer idxObj = urlToIndex.get(url);
+        Map<String, Integer> map = this.urlToIndex;
+        String resolvedUrl = url;
+        Integer idxObj = map.get(resolvedUrl);
+        if (idxObj == null) {
+            String sanitized = HlsVodPlaylistParser.sanitizeForUri(url);
+            if (!sanitized.equals(url)) {
+                idxObj = map.get(sanitized);
+                if (idxObj != null) {
+                    resolvedUrl = sanitized;
+                }
+            }
+        }
         if (idxObj == null || bypassedIndices.contains(idxObj)) return null;
         int idx = idxObj;
         int prev = currentIndex.getAndSet(idx);
 
         // Detect seek jump and immediately cancel obsolete downloads.
-        if (prev >= 0 && (idx < prev || idx > prev + windowAhead + 2)) {
+        if ((prev < 0 && idx > INITIAL_ATTACH_PREFETCH)
+                || (prev >= 0 && (idx < prev || idx > prev + windowAhead + 2))) {
             cancelOutsideWindow(idx);
         } else {
             evictBehind(idx - 1);
         }
 
         SegmentEntry entry = cacheByIndex.get(idx);
-        if (entry != null && entry.url.equals(url) && entry.tryAcquireReader()) {
+        if (entry != null && entry.url.equals(resolvedUrl) && entry.tryAcquireReader()) {
             if (entry.isCompleted()) {
                 statHits.incrementAndGet();
             } else {
                 statStreaming.incrementAndGet();
             }
         } else {
-            if (entry != null && !entry.url.equals(url)) {
+            if (entry != null && !entry.url.equals(resolvedUrl)) {
                 entry.cancel();
                 removeAndFree(idx, entry);
             }
@@ -563,12 +584,16 @@ public final class HlsPrefetchEngine {
 
     private void clearCacheEntries() {
         for (Map.Entry<Integer, SegmentEntry> e : cacheByIndex.entrySet()) {
+            int idx = e.getKey();
             SegmentEntry entry = e.getValue();
             entry.cancel();
-            entry.releaseAllMemory();
+            if (cacheByIndex.remove(idx, entry)) {
+                int freed = entry.releaseAllMemory();
+                if (freed != 0) {
+                    cachedBytes.addAndGet(-freed);
+                }
+            }
         }
-        cacheByIndex.clear();
-        cachedBytes.set(0L);
     }
 
     private void scheduleWindow(int anchorIdx) {
@@ -729,9 +754,11 @@ public final class HlsPrefetchEngine {
                         bypassedIndices.add(entry.index);
                         return;
                     }
-                    int delta = entry.claimMemoryDelta();
-                    if (delta > 0) {
-                        cachedBytes.addAndGet(delta);
+                    if (cacheByIndex.get(entry.index) == entry) {
+                        int delta = entry.claimMemoryDelta();
+                        if (delta > 0) {
+                            cachedBytes.addAndGet(delta);
+                        }
                     }
                 }
             }
@@ -805,8 +832,12 @@ public final class HlsPrefetchEngine {
             if (!closed.get() && !entry.isCompleted() && !entry.isFailedOrCancelled() && total > 0) {
                 if (entry.replaceFromHedge(temp, total)) {
                     consecutiveFailures.set(0);
-                    int delta = entry.claimMemoryDelta();
-                    cachedBytes.addAndGet(delta);
+                    if (cacheByIndex.get(entry.index) == entry) {
+                        int delta = entry.claimMemoryDelta();
+                        if (delta != 0) {
+                            cachedBytes.addAndGet(delta);
+                        }
+                    }
                     statHedgeWins.incrementAndGet();
                     finishRecoveryIfReady(entry);
                     log("hedge won idx=" + entry.index + " bytes=" + total);

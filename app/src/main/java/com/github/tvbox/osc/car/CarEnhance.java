@@ -14,7 +14,6 @@ import xyz.doikki.videoplayer.player.VideoView;
 import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 import xyz.doikki.videoplayer.render.VideoEnhancePreset;
 import xyz.doikki.videoplayer.render.VideoEnhanceTiers;
-import xyz.doikki.videoplayer.render.VideoPostProcessPolicy;
 
 /**
  * Car edition glue for the two audio/video enhancement features ported from the reference car build:
@@ -81,14 +80,6 @@ public final class CarEnhance {
     public static void toggleAudioEnhancement(MyVideoView view) {
         Mode next = audioEnhancementEnabled() ? Mode.ORIGINAL : Mode.CAR_DIALOGUE_V8;
         setAudioProcessingMode(next, view);
-    }
-
-    public static Mode audioDrcMode() {
-        return audioEnhancementEnabled() ? Mode.CAR_DIALOGUE_V8 : Mode.OFF;
-    }
-
-    public static void cycleAudioDrcMode() {
-        toggleAudioEnhancement();
     }
 
     /** r110+: retire legacy CAR_BALANCED / CAR_HIGHWAY from user selection; ON always uses V8 智能音效. */
@@ -169,19 +160,6 @@ public final class CarEnhance {
         AudioEffectController.release();
     }
 
-    /** 读取「音频通道对齐音乐」偏好；默认开启。 */
-    public static boolean audioUsageMediaEnabled() {
-        Object raw = Hawk.get(HawkConfig.AUDIO_USAGE_MEDIA, true);
-        return !(raw instanceof Boolean) || (Boolean) raw;
-    }
-
-    public static void setAudioUsageMediaEnabled(boolean enabled) {
-        Hawk.put(HawkConfig.AUDIO_USAGE_MEDIA, enabled);
-        MyVideoView view = activeVideo.get();
-        if (view != null) view.setAudioUsageMedia(enabled);
-        Log.i("CarAudio", "pref audio_usage_media=" + enabled);
-    }
-
     // ------------------------------------------------------------------ video
 
     public static int videoMode() {
@@ -202,10 +180,6 @@ public final class CarEnhance {
         refreshActiveVideo();
 
     }
-    public static void setVideoEnhanceEnabled(boolean enabled) {
-        setVideoMode(enabled ? VideoEnhancePreset.ANIME_DARK : VideoEnhancePreset.ORIGINAL);
-    }
-
     /** 兼容旧调用：开=1 档基线，关=0 档。 */
     public static boolean videoSrEnabled() {
         return srTier() > VideoEnhanceTiers.SR_OFF;
@@ -304,20 +278,6 @@ public final class CarEnhance {
         return next;
     }
 
-    /** 播放页一键开关超分：开启时恢复设置页选定档位，关闭时不丢失偏好档位。 */
-    public static boolean toggleVideoSr() {
-        boolean next = !videoSrEnabled();
-        setVideoSrEnabled(next);
-        return next;
-    }
-
-    /** 播放页一键开关补帧：开启时恢复设置页选定档位，关闭时不丢失偏好档位。 */
-    public static boolean toggleVideoInterp() {
-        boolean next = !videoInterpEnabled();
-        setVideoInterpEnabled(next);
-        return next;
-    }
-
     public static void setVideoSrEnabled(boolean enabled) {
         setSrTier(enabled ? preferredSrTier() : VideoEnhanceTiers.SR_OFF);
     }
@@ -355,13 +315,6 @@ public final class CarEnhance {
     private static void refreshActiveVideo() {
         MyVideoView view = activeVideo.get();
         if (view != null) applyVideo(view);
-    }
-
-    public static String videoAppliedStatus() {
-        MyVideoView view = activeVideo.get();
-        return view == null
-                ? "当前无播放画面；设置将在下次播放时应用，HDR 调色会自动旁路"
-                : view.getVideoEnhancementRuntimeStatus();
     }
 
     public static void releaseVideo(MyVideoView view) {

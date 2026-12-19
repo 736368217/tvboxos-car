@@ -31,23 +31,35 @@ public class Connect {
     
     public static Call to(String url, Req req) {
         OkHttpClient client = OkGoHelper.getSiteClient();
+        if (client == null) client = OkGoHelper.getDefaultClient();
         return client.newCall(getRequest(url, req, Headers.of(req.getHeader())));
-    }    
+    }
 
     public static JSObject success(QuickJSContext ctx, Req req, Response res) {
+        if (res == null) return error(ctx);
+        try (Response ignored = res) {
+            Map<String, List<String>> headers = res.headers().toMultimap();
+            byte[] bytes = res.body() != null ? res.body().bytes() : new byte[0];
+            return success(ctx, req, headers, bytes);
+        } catch (Exception e) {
+            return error(ctx);
+        }
+    }
+
+    static JSObject success(QuickJSContext ctx, Req req, Map<String, List<String>> headers, byte[] bytes) {
         try {
             JSObject jsObject = ctx.createNewJSObject();
             JSObject jsHeader = ctx.createNewJSObject();
-            setHeader(ctx, res, jsHeader);
+            setHeader(ctx, headers, jsHeader);
             ctx.setProperty(jsObject, "headers", jsHeader);
-            if (req.getBuffer() == 0) ctx.setProperty(jsObject, "content", new String(res.body().bytes(), req.getCharset()));
+            byte[] safeBytes = bytes != null ? bytes : new byte[0];
+            if (req.getBuffer() == 0) ctx.setProperty(jsObject, "content", new String(safeBytes, req.getCharset()));
             if (req.getBuffer() == 1) {
                 JSArray array = ctx.createNewJSArray();
-                byte[] bytes = res.body().bytes();
-                for (int i = 0; i < bytes.length; i++) array.set((int) bytes[i], i);
+                for (int i = 0; i < safeBytes.length; i++) array.set((int) safeBytes[i], i);
                 ctx.setProperty(jsObject, "content", array);
             }
-            if (req.getBuffer() == 2) ctx.setProperty(jsObject, "content", Base64.encodeToString(res.body().bytes(), Base64.DEFAULT | Base64.NO_WRAP));
+            if (req.getBuffer() == 2) ctx.setProperty(jsObject, "content", Base64.encodeToString(safeBytes, Base64.DEFAULT | Base64.NO_WRAP));
             return jsObject;
         } catch (Exception e) {
             return error(ctx);
@@ -100,8 +112,9 @@ public class Connect {
         return builder.build();
     }
 
-    private static void setHeader(QuickJSContext ctx, Response res, JSObject object) {
-        for (Map.Entry<String, List<String>> entry : res.headers().toMultimap().entrySet()) {
+    private static void setHeader(QuickJSContext ctx, Map<String, List<String>> headers, JSObject object) {
+        if (headers == null) return;
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
             if (entry.getValue().size() == 1) ctx.setProperty(object, entry.getKey(), entry.getValue().get(0));
             if (entry.getValue().size() >= 2) ctx.setProperty(object, entry.getKey(), new JSUtils<String>().toArray(ctx, entry.getValue()));
         }

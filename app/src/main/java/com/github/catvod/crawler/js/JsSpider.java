@@ -31,7 +31,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -61,12 +60,14 @@ public class JsSpider extends Spider {
     private final ExecutorService executor;
     private final Class<?> dex;
     private QuickJSContext ctx;
-    private JSObject jsObject;
+    private volatile JSObject jsObject;
+    private final java.util.Set<Async.Result> pending = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final String key;
     private final String api;
     private boolean cat;
     private byte[] emptyModuleBytecode;
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
+    private volatile Global global;
 
     public JsSpider(String key, String api, Class<?> cls) throws Exception {
         this.key = "J" + MD5.encode(key);
@@ -146,15 +147,28 @@ public class JsSpider extends Spider {
 //        return executor.submit((FunCall.call(jsObject, func, args))).get();
         if (destroyed.get() || jsObject == null) return null;
         try {
-            Object result = submit(() -> Async.run(jsObject, func, args).get()).get();
+            // Submit Async.run on executor to obtain Async.Result without blocking the single-threaded
+            // executor; await the result on the caller thread so async _http/setTimeout callbacks can run.
+            Async.Result asyncResult = submit(() -> Async.run(jsObject, func, args))
+                    .get(30, java.util.concurrent.TimeUnit.SECONDS);
+            Object result;
+            pending.add(asyncResult);
+            try {
+                if (destroyed.get()) asyncResult.cancel(false);
+                result = asyncResult.await();
+            } finally {
+                pending.remove(asyncResult);
+                asyncResult.cancel(false);
+            }
             // ESM 蜘蛛的方法返回值已在 JS 包装层序列化成 JSON 字符串；
             // 这里不再对 JSObject 调 stringify（QuickJS 包装层会死锁）。
             if (result != null && !(result instanceof String)) {
                 LOG.i("echo-call-nonstring " + func + " " + result.getClass().getSimpleName());
             }
             return result;
-        } catch (InterruptedException | ExecutionException e) {
-            LOG.i("Executor 提交或等待失败"+ e);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            LOG.i("Executor 提交或等待失败 " + e.getClass().getSimpleName());
             return null;
         }
     }
@@ -172,7 +186,7 @@ public class JsSpider extends Spider {
     public void init(Context context, String extend) {
         try {
             if (cat) call("init", submit(() -> cfg(extend)).get());
-            else call("init", Json.valid(extend) ? ctx.parse(extend) : extend);
+            else call("init", Json.valid(extend) ? submit(() -> ctx.parse(extend)).get() : extend);
         }catch (Exception e){
 
         }
@@ -285,6 +299,10 @@ public class JsSpider extends Spider {
     @Override
     public void destroy() {
         if (!destroyed.compareAndSet(false, true)) return;
+        for (Async.Result result : pending) result.cancel(false);
+        Global g = this.global;
+        this.global = null;
+        if (g != null) g.destroy();
         try {
             executor.submit(() -> {
                 try {
@@ -450,7 +468,8 @@ public class JsSpider extends Spider {
             }
         });
 
-        bind(ctx.getGlobalObject(), new Global(executor));
+        this.global = new Global(executor);
+        bind(ctx.getGlobalObject(), this.global);
 
         JSObject local = createObject();
         set(ctx.getGlobalObject(), "local", local);

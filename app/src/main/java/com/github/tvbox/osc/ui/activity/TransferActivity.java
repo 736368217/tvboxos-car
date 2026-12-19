@@ -46,9 +46,9 @@ public class TransferActivity extends BaseActivity {
         fileList = findViewById(R.id.transferFileList);
         progress = findViewById(R.id.transferProgress);
         status = findViewById(R.id.tvTransferStatus);
-        address = ControlManager.get().getAddress(false);
-        String page = address + "transfer.html";
-        addressView.setText("手机或电脑扫描二维码，或访问：\n" + page);
+        address = ControlManager.get().getAddress(true);
+        String page = com.github.tvbox.osc.server.RemoteServer.panelUrl("transfer.html");
+        addressView.setText("扫码传输，链接 15 分钟有效：\n" + page);
         qr.setImageBitmap(QRCodeGen.generateBitmap(page, 420, 420));
         loadFiles();
     }

@@ -11,7 +11,6 @@ import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
-import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.ImgUtil;
 
 import java.util.ArrayList;
@@ -19,14 +18,26 @@ import java.util.ArrayList;
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
 public class HistoryAdapter extends BaseQuickAdapter<VodInfo, BaseViewHolder> {
+    private boolean deleteMode = false;
+
     public HistoryAdapter() {
         super(R.layout.item_grid, new ArrayList<>());
+    }
+
+    public boolean isDeleteMode() {
+        return deleteMode;
+    }
+
+    public void setDeleteMode(boolean deleteMode) {
+        if (this.deleteMode == deleteMode) return;
+        this.deleteMode = deleteMode;
+        notifyDataSetChanged();
     }
 
     @Override
     protected void convert(BaseViewHolder helper, VodInfo item) {
         FrameLayout tvDel = helper.getView(R.id.delFrameLayout);
-        tvDel.setVisibility(HawkConfig.hotVodDelete ? View.VISIBLE : View.GONE);
+        tvDel.setVisibility(deleteMode ? View.VISIBLE : View.GONE);
 
         TextView tvYear = helper.getView(R.id.tvYear);
         // r85：找不到站点时不再写「搜」。

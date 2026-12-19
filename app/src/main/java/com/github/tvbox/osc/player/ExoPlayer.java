@@ -129,9 +129,9 @@ public class ExoPlayer extends ExoMediaPlayer {
             if (currentPlayPath != null) {
                 Map<String, String> headersCopy = currentHeaders != null ? new HashMap<>(currentHeaders) : null;
                 if (mMediaSource instanceof com.google.android.exoplayer2.source.hls.HlsMediaSource) {
-                    mMediaSource = mMediaSourceHelper.getRecoveryHlsMediaSource(currentPlayPath, headersCopy);
+                    mMediaSource = mMediaSourceHelper.getRecoveryHlsMediaSource(hlsSession, currentPlayPath, headersCopy);
                 } else {
-                    mMediaSource = mMediaSourceHelper.getMediaSource(currentPlayPath, headersCopy);
+                    mMediaSource = mMediaSourceHelper.getMediaSource(hlsSession, currentPlayPath, headersCopy);
                 }
             }
             mInternalPlayer.setMediaSource(mMediaSource, position);
@@ -222,14 +222,6 @@ public class ExoPlayer extends ExoMediaPlayer {
         return "pos=" + pos + " seekRefresh=" + refreshedTrack
                 + " session=" + getAudioSessionId()
                 + " playerVol=" + mInternalPlayer.getVolume();
-    }
-
-    public float getInternalPlayerVolume() {
-        try {
-            return mInternalPlayer == null ? -1f : mInternalPlayer.getVolume();
-        } catch (Throwable ignored) {
-            return -1f;
-        }
     }
 
     public int getAudioSessionId() {

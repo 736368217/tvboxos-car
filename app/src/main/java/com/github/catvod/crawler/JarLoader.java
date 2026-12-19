@@ -82,7 +82,7 @@ public class JarLoader {
 
     private boolean load(String key, File file) {
         if (Thread.interrupted()) return false;
-        if (!exists(file)) return false;
+        if (file == null || !exists(file)) return false;
         if (loaders.containsKey(key)) return true;
         try {
             file.setReadOnly();
@@ -165,6 +165,7 @@ public class JarLoader {
             if (md5.startsWith("http")) {
                 String value = OkHttp.string(md5, null);
                 md5 = value == null ? "" : value.trim();
+                if (md5.isEmpty()) return;
             }
             File file = fileForJar(source);
             if (!TextUtils.isEmpty(md5) && exists(file) && MD5.getFileMd5(file).equalsIgnoreCase(md5)) {
@@ -172,13 +173,13 @@ public class JarLoader {
             } else if (TextUtils.isEmpty(md5) && exists(file) && !FileUtils.isWeekAgo(file)) {
                 load(key, file);
             } else if (source.startsWith("http")) {
-                load(key, download(source, file));
+                load(key, download(source, file, md5));
             } else if (source.startsWith("assets")) {
                 load(key, copyAsset(source, file));
             } else if (source.startsWith("file")) {
                 load(key, local(source));
             } else if (source.startsWith("clan://")) {
-                load(key, download(clanToAddress(source), file));
+                load(key, download(clanToAddress(source), file, md5));
             }
         }
     }
@@ -318,28 +319,23 @@ public class JarLoader {
         throw new ClassNotFoundException(name);
     }
 
-    private File download(String url, File file) {
-        InputStream is = null;
-        FileOutputStream os = null;
-        try {
-            Response response = OkGo.<File>get(url).execute();
-            if (response.body() == null) return file;
-            is = response.body().byteStream();
-            os = new FileOutputStream(create(file));
-            byte[] buffer = new byte[16384];
-            int length;
-            while ((length = is.read(buffer)) != -1) {
-                if (Thread.interrupted()) return file;
-                os.write(buffer, 0, length);
+    private File download(String url, File file, String expected) {
+        File tmp = null;
+        try (Response response = OkGo.<File>get(url).execute()) {
+            if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException("Module download failed");
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            tmp = File.createTempFile(file.getName() + ".", ".tmp", parent);
+            try (InputStream in = response.body().byteStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+                ModuleCache.copy(in, out);
             }
-            os.flush();
-        } catch (Throwable e) {
-            e.printStackTrace();
+            return ModuleCache.commit(tmp, file, expected);
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "Module not replaced: " + e.getClass().getSimpleName());
+            return TextUtils.isEmpty(expected) && exists(file) ? file : null;
         } finally {
-            close(is);
-            close(os);
+            if (tmp != null && tmp.exists()) tmp.delete();
         }
-        return file;
     }
 
     private File copyAsset(String url, File file) {

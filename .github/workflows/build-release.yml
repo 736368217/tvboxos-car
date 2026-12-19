@@ -1,50 +1,25 @@
-name: Build private Leapmotor B01 APK
-
-# 云端打包：用共享 debug.keystore 签名，产物与原打包机证书一致，可直接覆盖安装。
-# 手动触发；默认只构建并上传 artifact，不会自动发版。
-# R2 is the primary distribution channel; an explicitly requested GitHub Release is the fallback.
+name: Build
 on:
   workflow_call:
-    inputs:
-      create_release:
-        type: boolean
-        default: false
-      notes:
-        type: string
-        default: ''
   workflow_dispatch:
     inputs:
       create_release:
-        description: '构建成功后创建 GitHub Release（必须填写 notes）'
-        required: false
         type: boolean
         default: false
-      notes:
-        description: '更新说明 2–5 行；create_release 打开时必填'
-        required: false
-        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Validate release notes
-        if: ${{ inputs.create_release }}
-        env:
-          NOTES: ${{ inputs.notes }}
-        run: |
-          if [ -z "$NOTES" ]; then
-            echo "::error::发布必须带 2–5 行 notes（发布规范：没有 notes 不许发版）"
-            exit 1
-          fi
-          echo "notes length: ${#NOTES}"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -79,22 +54,6 @@ jobs:
           echo "pythonLocation=$pythonLocation"
           echo "ANDROID_HOME=$ANDROID_HOME"
 
-      # 优先用 Actions Secret（更安全），未配置时回退到仓库里的共享备份。
-      - name: Restore shared debug keystore
-        env:
-          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          mkdir -p build-ci
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > build-ci/debug.keystore
-            echo "keystore source: Actions Secret DEBUG_KEYSTORE_BASE64"
-          else
-            cp car/ci/debug.keystore build-ci/debug.keystore
-            echo "keystore source: car/ci/debug.keystore (repository)"
-          fi
-          keytool -list -v -keystore build-ci/debug.keystore -storepass android \
-            -alias androiddebugkey 2>/dev/null | grep -i 'SHA256:' | head -1
-
       - name: Build unsigned APK
         env:
           TVBOX_BUILD_PYTHON: ${{ env.pythonLocation }}/python
@@ -105,9 +64,22 @@ jobs:
       - name: Run host regressions for B01
         run: python car/ci/run-host-tests.py --out build-ci/host-tests
 
+      - name: Check package
+        run: |
+          BT="$ANDROID_HOME/build-tools/30.0.3"
+          python car/ci/verify-b01-apk.py app/build/outputs/apk/python/release/TVBox_release-python.apk --aapt2 "$BT/aapt2"
+
       - name: Sign and verify APK
+        if: github.event_name == 'workflow_dispatch' && inputs.create_release && github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+          test -n "$KEYSTORE_B64" || { echo "::error::Missing signing secret"; exit 1; }
+          umask 077
+          mkdir -p build-ci
+          trap 'rm -f build-ci/debug.keystore' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > build-ci/debug.keystore
           BT="$ANDROID_HOME/build-tools/30.0.3"
           VERSION=$(grep -oP "versionName '\K[^']+" app/build.gradle)
           VC=$(grep -oP 'versionCode \K[0-9]+' app/build.gradle)
@@ -134,20 +106,13 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "OUT_APK=$OUT" >> "$GITHUB_ENV"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: tvbox-car-${{ env.VERSION }}
-          path: ${{ env.OUT_APK }}
-          retention-days: 30
-
-      - name: Create GitHub Release
-        if: ${{ inputs.create_release }}
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch' && inputs.create_release && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NOTES: ${{ inputs.notes }}
         run: |
-          printf '%s' "$NOTES" > build-ci/notes.txt
+          set -euo pipefail
+          test -n "$VERSION" && test -s "$OUT_APK"
+          (cd build-ci && sha256sum "$(basename "$OUT_APK")") > "$OUT_APK.sha256"
           gh release create "v${VERSION}" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "TVBox ${VERSION}" \
-            --notes-file build-ci/notes.txt "$OUT_APK"
+            --target "$GITHUB_SHA" --title "v${VERSION}" --notes "" "$OUT_APK" "$OUT_APK.sha256"

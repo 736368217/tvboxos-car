@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -62,7 +63,7 @@ public final class AppUpdate {
 
     /** 更新来源仓库（本项目自身的 Release）。 */
     private static final String OWNER = "736368217";
-    private static final String REPO = "tvboxos-car-2880";
+    private static final String REPO = "tvboxos-car";
 
     /**
      * 官方发布通道：阿里云发布根（SMB 上传，公网由 dl.z736.vip 提供）。
@@ -390,11 +391,6 @@ public final class AppUpdate {
         return OFFICIAL_BASE + OFFICIAL_SOFTWARE + "/latest.json";
     }
 
-    /** R2 主通道清单地址（发布脚本 {@code tools/publish_r2.ps1} 生成）。 */
-    public static String r2ManifestUrl() {
-        return R2_MANIFEST;
-    }
-
     /**
      * 读 R2 的 {@code <project>/latest.json}（主通道）。
      *
@@ -418,6 +414,9 @@ public final class AppUpdate {
         }
         R2Manifest manifest = R2Manifest.parse(body, R2_BASE);
         boolean hasUpdate = UpdateVersion.hasUpdate(local, manifest.version);
+        if (hasUpdate && (manifest.sha256 == null || manifest.size <= 0)) {
+            throw new IOException("更新清单不完整");
+        }
         if (hasUpdate && (manifest.apkUrl == null || manifest.apkUrl.length() == 0)) {
             throw new IOException("R2 清单 " + manifest.version + " 没有下载地址");
         }
@@ -535,6 +534,12 @@ public final class AppUpdate {
         int picked = UpdateVersion.pickApk(names, sizes);
         String apkName = picked >= 0 ? names[picked] : null;
         String apkUrlRaw = picked >= 0 ? urls[picked] : null;
+        String digest = null;
+        if (picked >= 0) {
+            if (!ReleaseAsset.matches(apkUrlRaw, OWNER, REPO, tag, apkName)) throw new IOException("安装包地址无效");
+            JSONObject selected = assets.getJSONObject(picked);
+            if (!selected.isNull("digest")) digest = ReleaseAsset.githubDigest(selected.optString("digest", ""));
+        }
         String apkUrl = apkUrlRaw == null ? null : channel.apply(apkUrlRaw);
         long apkSize = picked >= 0 ? sizes[picked] : 0L;
         boolean hasUpdate = UpdateVersion.hasUpdate(local, remoteVersion);
@@ -543,7 +548,7 @@ public final class AppUpdate {
             throw new IOException("Release " + tag + " 没有可用的 APK 资产");
         }
         return new Info(tag, hasUpdate, local, remoteVersion, notes, apkUrl, apkUrlRaw, apkName, apkSize,
-                channel.label, releasePage, null);
+                channel.label, releasePage, digest);
     }
 
     /**
@@ -702,6 +707,10 @@ public final class AppUpdate {
         if (info.apkSize > 0 && partialBytes < info.apkSize) {
             throw new IOException("下载未完成（" + partialBytes + "/" + info.apkSize + " 字节）");
         }
+        if (info.apkSize > 0 && partialBytes > info.apkSize) {
+            delete(partial);
+            throw new IOException("安装包大小不匹配，已重置下载");
+        }
         if (partialBytes < MIN_APK_BYTES) {
             delete(partial);
             throw new IOException("内容过小（" + partialBytes + " 字节），可能是错误页");
@@ -821,16 +830,27 @@ public final class AppUpdate {
             byte[] buffer = new byte[8 * 1024];
             int total = 0;
             int first = -1;
+            int second = -1;
+            boolean headerChecked = false;
             int read;
             while (total < PROBE_BYTES && (read = body.byteStream().read(buffer)) > 0) {
-                if (total == 0) {
-                    first = buffer[0] & 0xFF;
-                    int second = read > 1 ? buffer[1] & 0xFF : -1;
-                    if (first != 'P' || second != 'K') return null;
+                if (!headerChecked) {
+                    if (total == 0) {
+                        first = buffer[0] & 0xFF;
+                        if (read > 1) {
+                            second = buffer[1] & 0xFF;
+                        }
+                    } else if (total == 1) {
+                        second = buffer[0] & 0xFF;
+                    }
+                    if (total + read >= 2) {
+                        headerChecked = true;
+                        if (first != 'P' || second != 'K') return null;
+                    }
                 }
                 total += read;
             }
-            if (total <= 0) return null;
+            if (!headerChecked || total <= 0) return null;
             long elapsed = Math.max(1L, System.currentTimeMillis() - started);
             int kbps = (int) (total * 1000L / elapsed / 1024L);
             return new int[]{(int) elapsed, kbps};
@@ -1047,6 +1067,7 @@ public final class AppUpdate {
                 int read;
                 while ((read = in.read(buffer)) > 0) {
                     if (task.isCancelled()) throw new IOException("已取消");
+                    if (info.apkSize > 0 && read > info.apkSize - done) throw new IOException("安装包超过预期长度");
                     out.write(buffer, 0, read);
                     done += read;
                     long now = System.currentTimeMillis();
@@ -1080,24 +1101,32 @@ public final class AppUpdate {
         File dir = context.getExternalFilesDir("apk");
         if (dir == null) dir = new File(context.getCacheDir(), "apk");
         if (!dir.exists() && !dir.mkdirs()) Log.w(TAG, "无法创建下载目录 " + dir);
-        String name = info.apkName != null ? info.apkName : ("TVBox-" + info.tag + ".apk");
-        if (!name.toLowerCase(Locale.ROOT).endsWith(".apk")) name = name + ".apk";
-        return new File(dir, name);
+        String rawName = info.apkName != null ? info.apkName : ("TVBox-" + info.tag + ".apk");
+        String baseName = new File(rawName).getName();
+        String sanitized = baseName.replaceAll("[^A-Za-z0-9._-]", "_");
+        while (sanitized.startsWith(".")) sanitized = sanitized.substring(1);
+        if (sanitized.isEmpty() || sanitized.contains("..")) {
+            sanitized = "TVBox-update.apk";
+        }
+        if (!sanitized.toLowerCase(Locale.ROOT).endsWith(".apk")) sanitized = sanitized + ".apk";
+        return new File(dir, sanitized);
     }
 
     // ---------------- 校验 ----------------
 
     /** 返回 null 表示可以安装；否则返回给用户看的原因。 */
+    @SuppressWarnings("deprecation")
     public static String verify(Context context, File apk) {
         PackageManager pm = context.getPackageManager();
-        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+        int sigFlags = PackageManager.GET_SIGNING_CERTIFICATES;
+        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), sigFlags);
         if (archive == null) return "安装包无法解析，已删除下载文件";
         if (!context.getPackageName().equals(archive.packageName)) {
             return "安装包包名不匹配（" + archive.packageName + "），已删除";
         }
         PackageInfo installed;
         try {
-            installed = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+            installed = pm.getPackageInfo(context.getPackageName(), sigFlags);
         } catch (PackageManager.NameNotFoundException error) {
             return "读取当前安装信息失败";
         }
@@ -1105,8 +1134,21 @@ public final class AppUpdate {
             return "安装包版本（" + archive.versionCode + "）不高于当前版本（"
                     + installed.versionCode + "），已删除";
         }
-        String archiveSign = signatureDigest(archive.signatures);
-        String installedSign = signatureDigest(installed.signatures);
+        Signature[] archiveSigs = extractSignatures(archive);
+        if (archiveSigs == null || archiveSigs.length == 0) {
+            PackageInfo legacyArchive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+            archiveSigs = legacyArchive != null ? legacyArchive.signatures : null;
+        }
+        Signature[] installedSigs = extractSignatures(installed);
+        if (installedSigs == null || installedSigs.length == 0) {
+            try {
+                PackageInfo legacyInstalled = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+                installedSigs = legacyInstalled != null ? legacyInstalled.signatures : null;
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+        }
+        String archiveSign = signatureDigest(archiveSigs);
+        String installedSign = signatureDigest(installedSigs);
         if (archiveSign == null || !archiveSign.equals(installedSign)) {
             return "安装包签名与当前应用不一致，无法覆盖安装，已删除";
         }
@@ -1115,8 +1157,21 @@ public final class AppUpdate {
         return null;
     }
 
+    @SuppressWarnings("deprecation")
+    private static Signature[] extractSignatures(PackageInfo info) {
+        if (info == null) return null;
+        SigningInfo signingInfo = info.signingInfo;
+        if (signingInfo != null) {
+            Signature[] signers = signingInfo.getApkContentsSigners();
+            if (signers != null && signers.length > 0) {
+                return signers;
+            }
+        }
+        return info.signatures;
+    }
+
     private static String signatureDigest(Signature[] signatures) {
-        if (signatures == null || signatures.length == 0) return null;
+        if (signatures == null || signatures.length != 1 || signatures[0] == null) return null;
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(signatures[0].toByteArray());
@@ -1175,19 +1230,6 @@ public final class AppUpdate {
         } catch (Exception error) {
             Log.w(TAG, "install failed: " + error);
             return false;
-        }
-    }
-
-    /** 打开 Release 页面（浏览器手动下载，作为应用内下载失败时的兜底）。 */
-    public static void openReleasePage(Context context, Info info) {
-        if (info == null || info.releasePage == null) return;
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(info.releasePage));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-            Log.i(TAG, "opened release page " + info.releasePage);
-        } catch (Exception error) {
-            Log.w(TAG, "无法打开浏览器: " + error);
         }
     }
 

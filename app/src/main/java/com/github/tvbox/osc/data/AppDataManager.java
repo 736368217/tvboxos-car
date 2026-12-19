@@ -112,35 +112,15 @@ public class AppDataManager {
         return DB_NAME + ".v" + DB_FILE_VERSION + ".db";
     }
 
-    public static AppDataBase get() {
+    public static synchronized AppDataBase get() {
         if (manager == null) {
             throw new RuntimeException("AppDataManager is no init");
         }
         if (dbInstance == null) {
-            synchronized (AppDataManager.class) {
-                if (dbInstance == null) {
-                    dbInstance = Room.databaseBuilder(App.getInstance(), AppDataBase.class, dbPath())
-                            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                            //.addMigrations(MIGRATION_1_2)
-                            //.addMigrations(MIGRATION_2_3)
-                            //.addMigrations(MIGRATION_3_4)
-                            //.addMigrations(MIGRATION_4_5)
-                            .addCallback(new RoomDatabase.Callback() {
-                                @Override
-                                public void onCreate(@NonNull SupportSQLiteDatabase db) {
-                                    super.onCreate(db);
-//                        LOG.i("数据库第一次创建成功");
-                                }
-
-                                @Override
-                                public void onOpen(@NonNull SupportSQLiteDatabase db) {
-                                    super.onOpen(db);
-//                        LOG.i("数据库打开成功");
-                                }
-                            }).allowMainThreadQueries()//可以在主线程操作
-                            .build();
-                }
-            }
+            dbInstance = Room.databaseBuilder(App.getInstance(), AppDataBase.class, dbPath())
+                    .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+                    .allowMainThreadQueries()
+                    .build();
         }
         return dbInstance;
     }
@@ -149,13 +129,9 @@ public class AppDataManager {
         synchronized (AppDataManager.class) {
             if (dbInstance != null) {
                 if (dbInstance.isOpen()) {
-                    try {
-                        SupportSQLiteDatabase sdb = dbInstance.getOpenHelper().getWritableDatabase();
-                        Cursor cursor = sdb.query("PRAGMA wal_checkpoint(TRUNCATE)");
-                        if (cursor != null) {
-                            cursor.close();
-                        }
-                    } catch (Throwable ignored) {
+                    try (Cursor cursor = dbInstance.getOpenHelper().getWritableDatabase()
+                            .query("PRAGMA wal_checkpoint(TRUNCATE)")) {
+                        if (!cursor.moveToFirst() || cursor.getInt(0) != 0) return false;
                     }
                     dbInstance.close();
                 }
@@ -171,28 +147,40 @@ public class AppDataManager {
         }
     }
 
-    public static boolean restore(File path) throws IOException {
-        synchronized (AppDataManager.class) {
-            if (dbInstance != null && dbInstance.isOpen()) {
-                dbInstance.close();
-            }
-            dbInstance = null;
-        }
+    public static synchronized boolean restore(File path) throws IOException {
         File db = App.getInstance().getDatabasePath(dbPath());
-        if (db.exists()) {
-            db.delete();
+        if (path == null || !path.isFile() || path.length() < 100 || path.getCanonicalFile().equals(db.getCanonicalFile())) {
+            return false;
         }
-        File wal = new File(db.getPath() + "-wal");
-        if (wal.exists()) {
-            wal.delete();
+        File parent = db.getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) return false;
+        File temp = File.createTempFile("restore-", ".db", parent);
+        try {
+            FileUtils.copyFile(path, temp);
+            if (temp.length() != path.length()) return false;
+            // Validate the staged copy, never the source on shared storage. No repair or
+            // destructive fallback on corruption. A missing/bad backup leaves the live DB intact.
+            try (android.database.sqlite.SQLiteDatabase candidate = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    temp.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY, ignored -> {});
+                 Cursor tables = candidate.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                         + "AND name IN ('cache','vodRecord','vodCollect')", null)) {
+                if (candidate.getVersion() != 1 || !tables.moveToFirst() || tables.getInt(0) != 3
+                        || !candidate.isDatabaseIntegrityOk()) return false;
+            } catch (SQLiteException invalid) {
+                return false;
+            }
+            if (dbInstance != null) dbInstance.close();
+            dbInstance = null;
+            // Never discard uncheckpointed user records, even if the replacement itself is valid.
+            File wal = new File(db.getPath() + "-wal");
+            if (wal.length() > 0 || new File(db.getPath() + "-journal").length() > 0) return false;
+            java.nio.file.Files.deleteIfExists(wal.toPath());
+            java.nio.file.Files.deleteIfExists(new File(db.getPath() + "-shm").toPath());
+            java.nio.file.Files.move(temp.toPath(), db.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } finally {
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(temp);
         }
-        File shm = new File(db.getPath() + "-shm");
-        if (shm.exists()) {
-            shm.delete();
-        }
-        if (!db.getParentFile().exists())
-            db.getParentFile().mkdirs();
-        FileUtils.copyFile(path, db);
-        return true;
     }
 }

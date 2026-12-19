@@ -103,8 +103,19 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     }
 
     @SuppressLint("NotifyDataSetChanged")
+    public boolean isHotDeleteMode() {
+        return homeHotVodAdapter != null && homeHotVodAdapter.isDeleteMode();
+    }
+
+    public void exitHotDeleteMode() {
+        if (homeHotVodAdapter != null) {
+            homeHotVodAdapter.setDeleteMode(false);
+        }
+    }
+
     public void notifyHotAdapterChanged() {
         if (homeHotVodAdapter != null) {
+            homeHotVodAdapter.setDeleteMode(false);
             homeHotVodAdapter.notifyDataSetChanged();
         }
     }
@@ -286,7 +297,7 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                     return;
                 }
 
-                if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2) && HawkConfig.hotVodDelete) {
+                if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2) && homeHotVodAdapter.isDeleteMode()) {
                     homeHotVodAdapter.remove(position);
                     final String delSourceKey = vod.sourceKey;
                     final String delId = vod.id;
@@ -326,8 +337,7 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                     bundle.putString("picture", vod.pic);
                     jumpActivity(DetailActivity.class, bundle);
                 } else if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 2)) {
-                    HawkConfig.hotVodDelete = !HawkConfig.hotVodDelete;
-                    homeHotVodAdapter.notifyDataSetChanged();
+                    homeHotVodAdapter.setDeleteMode(!homeHotVodAdapter.isDeleteMode());
                 } else {
                     Bundle bundle = new Bundle();
                     bundle.putString("title", vod.name);
@@ -534,7 +544,9 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     public void onClick(View v) {
     	
     	// takagen99: Remove Delete Mode
-        HawkConfig.hotVodDelete = false;
+        if (homeHotVodAdapter != null) {
+            homeHotVodAdapter.setDeleteMode(false);
+        }
     
         FastClickCheckUtil.check(v);
         if (v.getId() == R.id.tvLive) {

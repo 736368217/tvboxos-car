@@ -93,10 +93,6 @@ public final class CabinAudioRecorder {
         STOPPING
     }
 
-    public interface StateListener {
-        void onRecorderStateChanged(State state);
-    }
-
     private static final CabinAudioRecorder INSTANCE = new CabinAudioRecorder();
 
     private final CabinNoiseEstimator noiseEstimator = new CabinNoiseEstimator(SAMPLE_RATE, AudioGainProcessor.CABIN_NOISE_STALE_MS);
@@ -131,15 +127,16 @@ public final class CabinAudioRecorder {
     private volatile int activeSessionId = -1;
     private volatile boolean yieldRequested;
     private volatile long lastYieldEventMs;
-    private volatile StateListener stateListener;
 
     private final AtomicInteger silencedEvents = new AtomicInteger(0);
     private final AtomicInteger yieldEvents = new AtomicInteger(0);
+    private final Object quotaLock = new Object();
     private final AtomicInteger uploadedToday = new AtomicInteger(0);
     private volatile String uploadedDay = "";
     private volatile long latestPublishedAtMs;
 
     private Thread captureThread;
+    private volatile boolean selfTestRunning;
     private volatile AudioRecord activeRecord;
     private volatile AtomicBoolean activeRecordStopped;
     private final Set<File> activeSliceFiles = Collections.synchronizedSet(new HashSet<>());
@@ -188,20 +185,8 @@ public final class CabinAudioRecorder {
         return true;
     }
 
-    public void setStateListener(StateListener listener) {
-        this.stateListener = listener;
-    }
-
-    public State currentState() {
-        return state;
-    }
-
     public boolean isActivelyRecording() {
         return state == State.RUNNING;
-    }
-
-    public float latestNoiseFloorDb() {
-        return noiseEstimator.noiseFloorDb();
     }
 
     /** Called by PlayFragment on playback start/pause/stop/destroy. */
@@ -250,6 +235,7 @@ public final class CabinAudioRecorder {
         String noise = Float.isNaN(shown)
                 ? "-"
                 : String.format(Locale.US, "%.1fdB", shown);
+        if (!DiagLog.uploadEnabled()) return state.name() + " · 底噪" + noise + " · 仅本机";
         int pending = countPendingClips();
         String pendingPart = pending > 0 ? (" · 待传" + pending + "段") : "";
         String err = lastDiagError;
@@ -265,7 +251,7 @@ public final class CabinAudioRecorder {
 
     /** 补传离线或因网络抖动滞留在本地的录音分片（由 DiagLog 上传成功或手动立即上传触发）。 */
     public void retryPendingUploads() {
-        if (appContext == null) return;
+        if (appContext == null || !isEnabled() || !DiagLog.uploadEnabled()) return;
         uploader.execute(() -> {
             prepareLegacyClipsForRetry();
             File[] metas = audioDir().listFiles((d, n) -> n.endsWith(".m4a.json"));
@@ -273,12 +259,8 @@ public final class CabinAudioRecorder {
             Arrays.sort(metas, Comparator.comparingLong(File::lastModified));
             int sent = 0;
             String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-            if (!today.equals(uploadedDay)) {
-                uploadedDay = today;
-                uploadedToday.set(0);
-            }
             for (File metaFile : metas) {
-                if (sent >= 6 || uploadedToday.get() >= MAX_DAILY_CLIPS) break;
+                if (sent >= 6 || !hasDailyUploadQuota(today)) break;
                 ClipMeta meta = loadSidecarMeta(metaFile);
                 if (meta == null) {
                     String name = metaFile.getName();
@@ -308,16 +290,30 @@ public final class CabinAudioRecorder {
     private void setState(State next) {
         if (state == next) return;
         state = next;
-        StateListener listener = stateListener;
-        if (listener != null) {
-            try {
-                listener.onRecorderStateChanged(next);
-            } catch (Throwable ignored) {
+    }
+
+    private boolean hasDailyUploadQuota(String day) {
+        synchronized (quotaLock) {
+            if (!day.equals(uploadedDay)) {
+                uploadedDay = day;
+                uploadedToday.set(0);
             }
+            return uploadedToday.get() < MAX_DAILY_CLIPS;
+        }
+    }
+
+    private void recordDailyUpload(String day) {
+        synchronized (quotaLock) {
+            if (!day.equals(uploadedDay)) {
+                uploadedDay = day;
+                uploadedToday.set(0);
+            }
+            uploadedToday.incrementAndGet();
         }
     }
 
     private void startCaptureLocked() {
+        if (selfTestRunning) return;
         final int generation = ++captureGeneration;
         stopRequested = false;
         yieldRequested = false;
@@ -974,11 +970,7 @@ public final class CabinAudioRecorder {
                 return;
             }
             String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(finishedAtMs));
-            if (!today.equals(uploadedDay)) {
-                uploadedDay = today;
-                uploadedToday.set(0);
-            }
-            if (uploadedToday.get() >= MAX_DAILY_CLIPS) {
+            if (DiagLog.uploadEnabled() && !hasDailyUploadQuota(new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()))) {
                 //noinspection ResultOfMethodCallIgnored
                 file.delete();
                 return;
@@ -1009,13 +1001,16 @@ public final class CabinAudioRecorder {
         } finally {
             clearActiveSlice(file != null ? file : slice.outputFile);
         }
-        if (queuedMeta != null) {
+        if (queuedMeta != null && DiagLog.uploadEnabled()) {
             final ClipMeta metaToUpload = queuedMeta;
             uploader.execute(() -> uploadClip(metaToUpload));
         }
     }
 
     private boolean uploadClip(ClipMeta meta) {
+        if (meta == null || meta.file == null || !meta.file.isFile()) return true;
+        String uploadDay = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        if (!isEnabled() || !DiagLog.uploadEnabled() || !hasDailyUploadQuota(uploadDay)) return false;
         try {
             byte[] bytes = readFileBytes(meta.file);
             if (bytes.length == 0 || bytes.length > MAX_UPLOAD_BYTES) {
@@ -1079,7 +1074,7 @@ public final class CabinAudioRecorder {
                 return false;
             }
 
-            uploadedToday.incrementAndGet();
+            recordDailyUpload(uploadDay);
             lastUploadSummary = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(meta.timestampMs))
                     + " (" + (bytes.length / 1024) + "KB)";
             DiagLog.event("cabin_audio_uploaded key=" + objectKey + " bytes=" + bytes.length);
@@ -1228,9 +1223,11 @@ public final class CabinAudioRecorder {
             return;
         }
         appContext = ctx;
-        if (isActivelyRecording()) {
-            if (callback != null) callback.onResult("当前正在录制，请暂停播放后再自测");
-            return;
+        synchronized (this) {
+            if (selfTestRunning || (captureThread != null && captureThread.isAlive()) || state != State.IDLE) {
+                if (callback != null) callback.onResult("当前正在录制或自测中，请暂停播放后再自测");
+                return;
+            }
         }
         if (!hasRecordPermission(ctx)) {
             lastDiagError = "缺麦克风权限";
@@ -1238,6 +1235,14 @@ public final class CabinAudioRecorder {
             return;
         }
         uploader.execute(() -> {
+            synchronized (this) {
+                if (selfTestRunning || (captureThread != null && captureThread.isAlive()) || state != State.IDLE) {
+                    if (callback != null) callback.onResult("当前正在录制，已取消本次自测");
+                    return;
+                }
+                selfTestRunning = true;
+            }
+            try {
             logInputDevicesOnce(ctx, true);
             OpenedCapture opened = openAudioRecord(ctx);
             if (opened == null) {
@@ -1314,6 +1319,14 @@ public final class CabinAudioRecorder {
                     if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) rec.stop();
                 } catch (Throwable ignored) {}
                 try { rec.release(); } catch (Throwable ignored) {}
+            }
+            } finally {
+                synchronized (this) {
+                    selfTestRunning = false;
+                }
+                if (playbackActive && isEnabled()) {
+                    syncState(ctx);
+                }
             }
         });
     }

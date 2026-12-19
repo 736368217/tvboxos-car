@@ -309,7 +309,8 @@ public final class PlainHttp {
                 for (int i = 0; i < answers.length(); i++) {
                     String data = answers.optJSONObject(i) == null ? ""
                             : answers.optJSONObject(i).optString("data", "");
-                    if (data.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) {
+                    if (OkGoHelper.isStrictIpv4(data)
+                            && !xyz.doikki.videoplayer.exo.SmartMediaDns.isFakeIpString(data)) {
                         out.add(java.net.InetAddress.getByName(data));
                     }
                 }
@@ -319,10 +320,12 @@ public final class PlainHttp {
     }
 
     /** 给任意 {@link Dns} 加硬超时：connectTimeout 管不到 DNS，OkHttp 会阻塞在 lookup 上。 */
+    private static final ExecutorService TIMEOUT_DNS_POOL = newBoundedDaemonPool("plain-dns", 6);
+
     private static final class TimeoutDns implements Dns {
         private final Dns delegate;
         private final long timeoutMs;
-        private final ExecutorService pool = newBoundedDaemonPool("plain-dns", 6);
+        private final ExecutorService pool = TIMEOUT_DNS_POOL;
 
         TimeoutDns(Dns delegate, long timeoutMs) {
             this.delegate = delegate == null ? Dns.SYSTEM : delegate;

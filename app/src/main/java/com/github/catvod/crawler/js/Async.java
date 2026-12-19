@@ -4,7 +4,8 @@ import com.whl.quickjs.wrapper.JSCallFunction;
 import com.whl.quickjs.wrapper.JSFunction;
 import com.whl.quickjs.wrapper.JSObject;
 
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 public class Async {
 
@@ -74,28 +75,7 @@ public class Async {
         }
     }
 
-    public static class Result {
-        private final CountDownLatch latch = new CountDownLatch(1);
-        private Object value;
-        private Throwable error;
-
-        void complete(Object value) {
-            this.value = value;
-            latch.countDown();
-        }
-
-        void completeExceptionally(Throwable error) {
-            this.error = error;
-            latch.countDown();
-        }
-
-        public Object get() throws Exception {
-            latch.await();
-            if (error != null) {
-                if (error instanceof Exception) throw (Exception) error;
-                throw new Exception(error);
-            }
-            return value;
-        }
+    public static final class Result extends CompletableFuture<Object> {
+        Object await() throws Exception { return get(30, TimeUnit.SECONDS); }
     }
 }

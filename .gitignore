@@ -102,28 +102,13 @@ lint/tmp/
 output-metadata.json
 .py/
 
-# Project scope must remain discoverable to the next agent.
-!/AGENTS.md
-!/car/tests/device/cdn/README.md
-!/car/handover/R92-AUDIO-AB.md
-!/car/reports/r92-audio-ab/**/*.log
-!/car/reports/r92-release/**/*.log
-!/car/handover/R93-AUDIO-HEADROOM.md
-!/car/reports/r93-release/**/*.log
-!/car/reports/r93-release/**/*.txt
-!/car/handover/R94-GITHUB-ACCEL.md
-!/car/reports/r94-github/**/*.log
-!/car/reports/r94-github/**/*.txt
-!/car/handover/R95-AUDIO-V3-NETWORK.md
-!/car/reports/r95-release/**/*.log
-!/car/reports/r95-release/**/*.txt
-!/car/handover/B01-AUDIO-CHAIN-AND-EQ.md
+# Local-only material. Keep the license and the public front page tracked.
+!/README.md
+/AGENTS.md
+/DELIVERY-ORIGINAL-APP.md
+/car/private/
+/car/handover/
+/car/reports/
 /car/ci/upload-token.txt
-!/car/handover/R96-FIXES.md
-!/car/handover/R97-FIXES.md
-!/car/handover/R98-AUDIO-V4.md
-!/car/reports/r98-release/**/*.log
-!/car/reports/r98-release/**/*.txt
-!/car/reports/r98-release/**/*.json
-!/car/handover/ONLINE-LOG-READING-FOR-WEB-AI.md
-!/car/handover/R99-ONLINE-LOG-INDEX.md
+*.keystore
+*.jks

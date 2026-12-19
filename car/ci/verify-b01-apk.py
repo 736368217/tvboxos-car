@@ -19,7 +19,24 @@ def main():
     badging = result.stdout.decode('utf-8', errors='replace')
     assert "package: name='com.github.tvbox.osc.jun'" in badging, 'Wrong package'
     assert "sdkVersion:'32'" in badging, 'B01 minSdk must be API 32'
+    assert 'application-debuggable' not in badging, 'Release APK must not be debuggable'
     assert not re.search(r'^uses-(?:implied-)?feature:', badging, re.M), 'Unexpected required hardware feature'
+    xmltree_res = subprocess.run([str(args.aapt2), 'dump', 'xmltree', str(args.apk), '--file', 'AndroidManifest.xml'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=30)
+    manifest_tree = xmltree_res.stdout.decode('utf-8', errors='replace')
+    # Check what the merger emitted, including permissions inherited from library AARs.
+    retired_permissions = {
+        'android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION',
+        'android.permission.ACCESS_BACKGROUND_LOCATION', 'android.permission.GET_TASKS',
+        'android.permission.READ_PHONE_STATE', 'android.permission.MOUNT_UNMOUNT_FILESYSTEMS',
+        'android.car.permission.CAR_SPEED', 'android.car.permission.CAR_POWERTRAIN',
+    }
+    merged_names = set(re.findall(r'android:name(?:\([^)]*\))?\s*=\s*"([^"]+)"', manifest_tree))
+    assert 'android.permission.INTERNET' in merged_names, 'Manifest permission check could not read names'
+    assert not retired_permissions & merged_names, 'Unexpected permissions: ' + str(sorted(retired_permissions & merged_names))
+    # Missing or unknown values are not proof of opt-out; Android defaults backup to on.
+    backup_match = re.search(r'android:allowBackup(?:\([^)]*\))?\s*=\s*(?:\(type 0x12\))?\s*(false|0x0+|0)\b', manifest_tree)
+    assert backup_match, 'Release APK must explicitly set android:allowBackup=false'
     with zipfile.ZipFile(args.apk) as apk:
         # Android ZIP names use UTF-8 bytes even when the UTF-8 flag is absent.
         names = []

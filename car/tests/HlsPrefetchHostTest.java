@@ -151,9 +151,9 @@ public final class HlsPrefetchHostTest {
                 "ExoMediaSourceHelper must wrap HLS DataSource with HlsPrefetchDataSource");
         check(helper.contains("ExoTransferSpeedTracker.get().recordBytes("),
                 "HLS prefetch workers must feed real network bytes to ExoTransferSpeedTracker");
-        check(helper.contains("closeActivePrefetch()"),
+        check(helper.contains("owner.closeActivePrefetch()") && helper.contains("owner.replace(engine)"),
                 "ExoMediaSourceHelper must expose and call closeActivePrefetch()");
-        check(player.contains("mMediaSourceHelper.closeActivePrefetch()"),
+        check(player.contains("hlsSession.closeActivePrefetch()") && player.contains("getMediaSource(hlsSession,"),
                 "ExoMediaPlayer must close active HLS prefetch on reset/release");
         check(engine.contains("DEFAULT_MAX_CACHE_BYTES = 24L * 1024L * 1024L"),
                 "HlsPrefetchEngine must enforce 24 MiB RAM cache ceiling");

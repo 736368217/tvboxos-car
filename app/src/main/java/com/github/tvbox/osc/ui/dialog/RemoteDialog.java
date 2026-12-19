@@ -28,8 +28,8 @@ public class RemoteDialog extends BaseDialog {
     }
 
     private void refreshQRCode() {
-        String address = ControlManager.get().getAddress(false);
-        tvAddress.setText(String.format("手机/电脑扫描上方二维码或者直接浏览器访问地址\n%s", address));
+        String address = com.github.tvbox.osc.server.RemoteServer.panelUrl("");
+        tvAddress.setText(String.format("手机/电脑扫描上方二维码，链接 15 分钟有效\n%s", address));
         ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, AutoSizeUtils.mm2px(getContext(), 240), AutoSizeUtils.mm2px(getContext(), 240)));
     }
 }

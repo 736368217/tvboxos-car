@@ -1,4 +1,4 @@
-name: B01 car regression
+name: Checks
 
 on:
   workflow_dispatch:
@@ -22,4 +22,3 @@ permissions:
 jobs:
   b01:
     uses: ./.github/workflows/build-release.yml
-    secrets: inherit

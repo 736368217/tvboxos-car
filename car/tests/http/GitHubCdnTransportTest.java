@@ -92,6 +92,17 @@ public final class GitHubCdnTransportTest {
             check(got.code() == 404 && fallback.requests.size() == 1,
                     "a direct 404 is returned as-is without consulting mirrors");
         }
+        // A provider can attach a cyclic cause chain. A failed request must still finish.
+        IOException first = new IOException("fixture-a"), second = new IOException("fixture-b");
+        first.initCause(second);
+        second.initCause(first);
+        FakeChain cyclic = new FakeChain(request, (r, i) -> { throw first; });
+        try {
+            new GitHubCdnInterceptor(fresh()).intercept(cyclic);
+            throw new AssertionError("cyclic failure swallowed");
+        } catch (IOException expected) {
+            check(cyclic.requests.size() == 1 + GitHubCdn.MAX_MIRROR_ATTEMPTS, "finite failure classification");
+        }
         OkHttpClient.Builder b = new OkHttpClient.Builder();
         GitHubCdnInterceptor.install(b); GitHubCdnInterceptor.install(b);
         check(b.interceptors().size() == 1 && b.networkInterceptors().size() == 1, "reload/derived builder cannot double install");

@@ -6,7 +6,9 @@ import com.github.tvbox.osc.util.OkGoHelper;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -21,7 +23,13 @@ public class OkDns implements Dns {
         for (String host : hosts) {
             if (host == null) continue;
             String[] splits = host.split("=", 2);
-            if (splits.length == 2) this.hosts.put(splits[0].trim(), splits[1].trim());
+            if (splits.length == 2) {
+                String key = splits[0].trim().toLowerCase(Locale.ROOT);
+                String value = splits[1].trim();
+                if (!key.isEmpty() && !value.isEmpty()) {
+                    this.hosts.put(key, value);
+                }
+            }
         }
     }
 
@@ -30,10 +38,14 @@ public class OkDns implements Dns {
     }
 
     private String get(String hostname) {
-        String target = hosts.get(hostname);
+        String lower = hostname.toLowerCase(Locale.ROOT);
+        String target = hosts.get(lower);
         if (target != null) return target;
         for (Map.Entry<String, String> entry : hosts.entrySet()) {
-            if (hostname.contains(entry.getKey())) return entry.getValue();
+            String key = entry.getKey();
+            if (lower.equals(key) || lower.endsWith("." + key)) {
+                return entry.getValue();
+            }
         }
         return hostname;
     }
@@ -41,7 +53,11 @@ public class OkDns implements Dns {
     @NonNull
     @Override
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
+        String target = get(hostname);
+        if (OkGoHelper.isIpLiteral(target)) {
+            return Collections.singletonList(InetAddress.getByName(target));
+        }
         Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;
-        return dns.lookup(get(hostname));
+        return dns.lookup(target);
     }
 }

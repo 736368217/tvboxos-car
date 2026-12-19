@@ -1,14 +1,11 @@
 package com.github.tvbox.osc.util;
 
-import android.graphics.Bitmap;
 
 import androidx.annotation.NonNull;
 
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.bean.ProxyRule;
-import com.github.tvbox.osc.player.danmu.Parser;
-import com.github.tvbox.osc.picasso.MyOkhttpDownLoader;
 import com.github.tvbox.osc.util.net.OkProxySelector;
 import com.github.tvbox.osc.util.net.ProxyAuthenticator;
 import com.github.tvbox.osc.util.SSL.SSLSocketFactoryCompat;
@@ -20,21 +17,15 @@ import com.lzy.okgo.https.HttpsUtils;
 import com.lzy.okgo.interceptor.HttpLoggingInterceptor;
 import com.lzy.okgo.model.HttpHeaders;
 import com.orhanobut.hawk.Hawk;
-import com.squareup.picasso.Picasso;
 
 import java.io.File;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -151,16 +142,31 @@ public class OkGoHelper {
      * Direct IP-bootstrap DoH fallback (AliDNS 223.5.5.5 + DNSPod 119.29.29.29) used ONLY when
      * SmartMediaDns detects a dead Fake-IP (198.18.0.0/15) or all system-DNS IPs failing.
      */
-    private static Dns createDirectDohFallbackDns() {
-        OkHttpClient.Builder dohBuilder = new OkHttpClient.Builder()
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(3, TimeUnit.SECONDS)
-                .writeTimeout(3, TimeUnit.SECONDS);
-        try {
-            setOkHttpSsl(dohBuilder);
-        } catch (Throwable ignored) {
+    private static volatile OkHttpClient directDohHttpClient = null;
+
+    private static OkHttpClient getOrCreateDirectDohHttpClient() {
+        OkHttpClient client = directDohHttpClient;
+        if (client != null) return client;
+        synchronized (OkGoHelper.class) {
+            client = directDohHttpClient;
+            if (client == null) {
+                OkHttpClient.Builder dohBuilder = new OkHttpClient.Builder()
+                        .connectTimeout(3, TimeUnit.SECONDS)
+                        .readTimeout(3, TimeUnit.SECONDS)
+                        .writeTimeout(3, TimeUnit.SECONDS);
+                try {
+                    setOkHttpSsl(dohBuilder);
+                } catch (Throwable ignored) {
+                }
+                client = dohBuilder.build();
+                directDohHttpClient = client;
+            }
         }
-        final OkHttpClient dohHttp = dohBuilder.build();
+        return client;
+    }
+
+    private static Dns createDirectDohFallbackDns() {
+        final OkHttpClient dohHttp = getOrCreateDirectDohHttpClient();
         final String[] endpoints = new String[] {
                 "https://223.5.5.5/resolve?type=A&name=",
                 "http://119.29.29.29/d?dn="
@@ -233,7 +239,7 @@ public class OkGoHelper {
         return dohCache;
     }
 
-    static boolean isStrictIpv4(String str) {
+    public static boolean isStrictIpv4(String str) {
         if (str == null || str.isEmpty()) return false;
         String[] parts = str.split("\\.", -1);
         if (parts.length != 4) return false;
@@ -249,7 +255,7 @@ public class OkGoHelper {
         return true;
     }
 
-    static boolean isIpLiteral(String str) {
+    public static boolean isIpLiteral(String str) {
         if (str == null || str.isEmpty()) return false;
         if (str.indexOf('.') >= 0) return isStrictIpv4(str);
         return str.indexOf(':') >= 0;
@@ -349,8 +355,6 @@ public class OkGoHelper {
 
     // 自定义 DNS 解析器
     static class CustomDns implements Dns {
-        private  ConcurrentHashMap<String, List<InetAddress>> map;
-        private final String excludeIps = "2409:8087:6c02:14:100::14,2409:8087:6c02:14:100::18,39.134.108.253,39.134.108.245";
 
         // 接收外部注入的 DoH 实例
         public CustomDns() {
@@ -358,14 +362,13 @@ public class OkGoHelper {
         @NonNull
         @Override
         public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
-            String originalHost = hostname;
             Map<String, String> hosts = myHosts;
             if (hosts == null) hosts = ApiConfig.get().getMyHost();
             if(hosts != null && !hosts.isEmpty() && hosts.containsKey(hostname)) {
                 hostname=hosts.get(hostname);
             }
             assert hostname != null;
-            if (isValidIpAddress(hostname)) {
+            if (isIpLiteral(hostname)) {
                 return Collections.singletonList(InetAddress.getByName(hostname));
             }
             else {
@@ -374,49 +377,6 @@ public class OkGoHelper {
             }
         }
 
-        public synchronized void mapHosts(Map<String,String> hosts) throws UnknownHostException {
-            map=new ConcurrentHashMap<>();
-            for (Map.Entry<String, String> entry : hosts.entrySet()) {
-                String key = entry.getKey();
-                String value = entry.getValue();
-                if(isValidIpAddress(value)){
-                    map.put(key,Collections.singletonList(InetAddress.getByName(value)));
-                }else {
-                    map.put(key,getAllByName(value));
-                }
-            }
-        }
-
-        private List<InetAddress> getAllByName(String host) {
-            try {
-                // 获取所有与主机名关联的 IP 地址
-                InetAddress[] allAddresses = InetAddress.getAllByName(host);
-                if(excludeIps.isEmpty())return Arrays.asList(allAddresses);
-                // 创建一个列表用于存储有效的 IP 地址
-                List<InetAddress> validAddresses = new ArrayList<>();
-                Set<String> excludeIpsSet = new HashSet<>();
-                for (String ip : excludeIps.split(",")) {
-                    excludeIpsSet.add(ip.trim());  // 添加到集合，去除多余的空格
-                }
-                for (InetAddress address : allAddresses) {
-                    if (!excludeIpsSet.contains(address.getHostAddress())) {
-                        validAddresses.add(address);
-                    }
-                }
-                return validAddresses;
-            } catch (Exception e) {
-                return new ArrayList<>();
-            }
-        }
-
-        //简单判断减少开销
-        private boolean isValidIpAddress(String str) {
-            return isIpLiteral(str);
-        }
-
-        private boolean isValidIPv4(String str) {
-            return isStrictIpv4(str);
-        }
     }
 
     private static volatile OkHttpClient siteClient;
@@ -441,10 +401,6 @@ public class OkGoHelper {
 
     public static OkHttpClient getNoRedirectClient() {
         return noRedirectClient;
-    }
-
-    public static OkHttpClient getItvClient() {
-        return ItvClient;
     }
 
     public static void init() {
@@ -540,19 +496,8 @@ public class OkGoHelper {
                 .build();
 
         initExoOkHttpClient();
-        Parser.resetHttpClient();
         com.github.catvod.net.OkHttp.resetClient();
         PlainHttp.reloadAppStack();
-    }
-
-    static void initPicasso(OkHttpClient client) {
-        client.dispatcher().setMaxRequestsPerHost(10);
-        MyOkhttpDownLoader downloader = new MyOkhttpDownLoader(client);
-        Picasso picasso = new Picasso.Builder(App.getInstance())
-                .downloader(downloader)
-                .defaultBitmapConfig(Bitmap.Config.RGB_565)
-                .build();
-        Picasso.setSingletonInstance(picasso);
     }
 
     private static synchronized void setOkHttpSsl(OkHttpClient.Builder builder) {

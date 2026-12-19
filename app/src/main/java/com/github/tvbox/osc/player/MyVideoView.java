@@ -16,27 +16,16 @@ import androidx.annotation.Nullable;
 import com.github.tvbox.osc.car.CarEnhance;
 import com.github.tvbox.osc.util.ImgUtil;
 
-import master.flame.danmaku.controller.DrawHandler;
-import master.flame.danmaku.danmaku.model.BaseDanmaku;
-import master.flame.danmaku.danmaku.model.DanmakuTimer;
-import master.flame.danmaku.ui.widget.DanmakuView;
 import xyz.doikki.videoplayer.player.AbstractPlayer;
 import xyz.doikki.videoplayer.player.VideoView;
 import xyz.doikki.videoplayer.render.VideoEnhanceConfig;
 
-public class MyVideoView extends VideoView implements DrawHandler.Callback,
-        xyz.doikki.videoplayer.controller.VolumeBoostCapable {
-    public interface DanmuSeekListener {
-        void onDanmuSeek(long position);
-    }
-
+public class MyVideoView extends VideoView implements xyz.doikki.videoplayer.controller.VolumeBoostCapable {
     public interface VolumeBoostRequestListener {
         boolean onRequestVolumeBoost(float requestedGain);
     }
 
-    private DanmakuView danmuView;
     private ImageView artworkView;
-    private DanmuSeekListener danmuSeekListener;
     private final Handler mEnhanceMain = new Handler(Looper.getMainLooper());
     /** 诊断用：上一次真正生效的应用内增益，避免拖动时刷屏。 */
     private float mLastLoggedGain = -1f;
@@ -236,76 +225,24 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback,
             ((xyz.doikki.videoplayer.render.GlEnhanceRenderView) mRenderView).resetFrameHistory();
         }
         super.seekTo(pos);
-        if (danmuSeekListener != null) {
-            danmuSeekListener.onDanmuSeek(pos);
-        } else if (haveDanmu()) {
-            danmuView.seekTo(pos);
-        }
-    }
-
-    @Override
-    public void resume() {
-        super.resume();
-        if (haveDanmu()) danmuView.resume();
-    }
-
-    @Override
-    public void start() {
-        super.start();
-        if (haveDanmu()) danmuView.resume();
-    }
-
-    @Override
-    public void pause() {
-        super.pause();
-        if (haveDanmu()) danmuView.pause();
     }
 
     @Override
     public void release() {
         super.release();
-        if (haveDanmu()) danmuView.release();
         CarEnhance.releaseVideo(this);
         // Car edition: the audio-effect chain is bound to this engine's session, so it dies with it.
         CarEnhance.releaseAudio(this);
     }
 
-    private boolean haveDanmu() {
-        return danmuView != null && danmuView.isPrepared();
-    }
-
-    public void setDanmuView(DanmakuView view) {
-        danmuView = view;
-        if (danmuView != null) danmuView.setCallback(this);
-    }
-
-    public DanmakuView getDanmuView() {
-        return danmuView;
-    }
-
-    public void setDanmuSeekListener(DanmuSeekListener listener) {
-        danmuSeekListener = listener;
-    }
-
     @Override
-    public void prepared() {
-        post(() -> {
-            if (danmuView == null) return;
-            if (isPlaying() && danmuView.isPrepared()) {
-                danmuView.start(getCurrentPosition());
-            }
-        });
+    public void onPrepared() {
+        // Track setup belongs to the player, not to the retired overlay's callback.
         CarEnhance.applyVideo(this);
+        CarEnhance.applyAudio(this, true);
         if (isHdrVideo() && CarEnhance.videoMode() != 0) {
             CarEnhance.toast(getContext(), "HDR 视频已自动关闭画面调色");
         }
-        CarEnhance.applyAudio(this);
-    }
-
-    @Override
-    public void onPrepared() {
-        // Real track metadata is now available, including for controllers without a prepared hook.
-        CarEnhance.applyVideo(this);
         super.onPrepared();
     }
 
@@ -477,15 +414,5 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback,
 
 
 
-    @Override
-    public void updateTimer(DanmakuTimer timer) {
-    }
 
-    @Override
-    public void danmakuShown(BaseDanmaku danmaku) {
-    }
-
-    @Override
-    public void drawingFinished() {
-    }
 }

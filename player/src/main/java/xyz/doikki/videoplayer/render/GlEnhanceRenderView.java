@@ -345,6 +345,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         updateRenderMode();
     }
 
+    /** Reset cached video dimensions when reusing the player for a new source/episode. */
+    public void resetVideoSize() {
+        mVideoWidth = 0;
+        mVideoHeight = 0;
+        mResetHistory.set(true);
+    }
+
     @Override public void setVideoSize(int width, int height) {
         if (width <= 0 || height <= 0) return;
         boolean sizeChanged = mVideoWidth != width || mVideoHeight != height;
@@ -390,7 +397,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         Log.i(TAG, "playback active=" + active + " interp=" + mConfiguration.interpolation);
     }
     public void resetFrameHistory() { mResetHistory.set(true); }
-    public boolean isEnhanceMode() { return mConfiguration.preset.id != 0; }
     public void setVideoEnhanceMode(int mode) {
         if (Looper.myLooper() != Looper.getMainLooper()) { mMain.post(() -> setVideoEnhanceMode(mode)); return; }
         setVideoEnhancements(mode, mConfiguration.superResolution, mConfiguration.interpolation);
@@ -805,8 +811,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                             // SR 0/1 档一律沿用原 SGSR 输出 shader（与 r41 前同一段 GLSL）。
                             // MEMC 已经合成过时不再重复做时间混合，直接把合成结果当同一帧上屏。
                             boolean memcApplied = srcTexture != mFrameTextures[mRingHead];
+                            int prevTex = memcApplied ? srcTexture
+                                    : mFrameTextures[mHasPrevious ? (mRingHead - 1 + RING) % RING : mRingHead];
                             drawOutputBaseline(width, height, sr, memcApplied ? 0f : alpha,
-                                    configuration.preset, srcTexture, srcTexture);
+                                    configuration.preset, srcTexture, prevTex);
                         }
                         srAppliedNow = sr && srTier > VideoEnhanceTiers.SR_OFF;
                         memcAppliedNow = memcTier > VideoEnhanceTiers.MEMC_OFF;
@@ -1373,6 +1381,11 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mDstFbo != 0) { int[] f = {mDstFbo}; GLES20.glDeleteFramebuffers(1, f, 0); mDstFbo = 0; }
         if (mDstTexture != 0) { int[] t = {mDstTexture}; GLES20.glDeleteTextures(1, t, 0); mDstTexture = 0; }
         mDstW = mDstH = 0;
+        if (mSrcLumaFbo != 0) { int[] f = {mSrcLumaFbo}; GLES20.glDeleteFramebuffers(1, f, 0); mSrcLumaFbo = 0; }
+        if (mSrcLumaTexture != 0) { int[] t = {mSrcLumaTexture}; GLES20.glDeleteTextures(1, t, 0); mSrcLumaTexture = 0; }
+        mSrcLumaW = mSrcLumaH = 0;
+        if (mAnimePipeline != null) { mAnimePipeline.release(); mAnimePipeline = null; }
+        mAnimeTried = false;
         mRingHead = -1; mValidFrames = 0;
         mFboWidth = mFboHeight = 0; mHasPrevious = false; mFboHasFrame = false;
         mTiming.reset();

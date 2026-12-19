@@ -16,8 +16,6 @@ import com.orhanobut.hawk.Hawk;
 import org.greenrobot.eventbus.EventBus;
 
 import java.io.IOException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
@@ -27,8 +25,8 @@ import tv.danmaku.ijk.media.player.IjkMediaPlayer;
  * @description:
  */
 public class ControlManager {
-    private static ControlManager instance;
-    private RemoteServer mServer = null;
+    private static volatile ControlManager instance;
+    private volatile RemoteServer mServer = null;
     public static Context mContext;
 
     private ControlManager() {
@@ -50,7 +48,7 @@ public class ControlManager {
         mContext = context;
     }
 
-    public String getAddress(boolean local) {
+    public synchronized String getAddress(boolean local) {
         if (mServer == null || !mServer.isStarting()) {
             startServer();
         }
@@ -60,13 +58,14 @@ public class ControlManager {
         return local ? mServer.getLoadAddress() : mServer.getServerAddress();
     }
 
-    public void startServer() {
+    public synchronized void startServer() {
         if (mServer != null && mServer.isStarting()) {
             return;
         }
+        RemoteServer.serverPort = 9978;
         do {
-            mServer = new RemoteServer(RemoteServer.serverPort, mContext);
-            mServer.setDataReceiver(new DataReceiver() {
+            RemoteServer candidate = new RemoteServer(RemoteServer.serverPort, mContext);
+            candidate.setDataReceiver(new DataReceiver() {
                 @Override
                 public void onTextReceived(String text) {
                     if (!TextUtils.isEmpty(text)) {
@@ -107,21 +106,30 @@ public class ControlManager {
                 }
             });
             try {
-                mServer.start();
+                candidate.start();
+                mServer = candidate;
                 com.github.catvod.Proxy.set(RemoteServer.serverPort);
                 IjkMediaPlayer.setDotPort(Hawk.get(HawkConfig.DOH_URL, 0) > 0, RemoteServer.serverPort);
-                break;
+                return;
             } catch (IOException ex) {
                 RemoteServer.serverPort++;
-                mServer.stop();
+                try {
+                    candidate.stop();
+                } catch (Throwable ignored) {
+                }
             }
         } while (RemoteServer.serverPort < 9999);
+        mServer = null;
     }
 
-    public void stopServer() {
-        if (mServer != null && mServer.isStarting()) {
-            mServer.stop();
-        }
+    public synchronized void stopServer() {
+        RemoteServer current = mServer;
         mServer = null;
+        if (current != null && current.isStarting()) {
+            try {
+                current.stop();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 }

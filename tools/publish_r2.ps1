@@ -64,7 +64,7 @@ $manifest = [ordered]@{
     size        = $size
     sha256      = $sha
     publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    notes       = $Notes
+    notes       = $Version
 }
 $manifestJson = ($manifest | ConvertTo-Json -Depth 4)
 

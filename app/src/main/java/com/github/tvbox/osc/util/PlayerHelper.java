@@ -209,15 +209,6 @@ public class PlayerHelper {
         return mPlayersExistInfo;
     }
 
-    public static Boolean getPlayerExist(int playType) {
-        HashMap<Integer, Boolean> playersExistInfo = getPlayersExistInfo();
-        if (playersExistInfo.containsKey(playType)) {
-            return playersExistInfo.get(playType);
-        } else {
-            return false;
-        }
-    }
-
     /** r97：B01 只保留 EXO，选择器里也就只有这一项（IJk 没有 PCM 增益，>`100%` 音量不可用）。 */
     public static ArrayList<Integer> getExistPlayerTypes() {
         ArrayList<Integer> existPlayers = new ArrayList<>();
@@ -289,14 +280,6 @@ public class PlayerHelper {
         return scaleText;
     }
 
-    public static String getDisplaySpeed(long speed,boolean show) {
-        if(speed > 1048576)
-            return new DecimalFormat("#.00").format(speed / 1048576d) + "Mb/s";
-        else if(speed > 1024)
-            return (speed / 1024) + "Kb/s";
-        else
-            return speed > 0?speed + "B/s":(show?"0B/s":"");
-    }
     public static String getDisplaySpeedBps(long speed, boolean show) {
         long bitSpeed = speed * 8; // 字节转比特
         if (bitSpeed >= 1_000_000_000) {

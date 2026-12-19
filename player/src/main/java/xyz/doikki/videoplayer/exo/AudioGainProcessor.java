@@ -5,6 +5,7 @@ import com.google.android.exoplayer2.audio.BaseAudioProcessor;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
 import xyz.doikki.videoplayer.exo.CarAudioDynamicsEngine.Mode;
 
@@ -67,6 +68,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     }
     private volatile Signal requested = new Signal(Mode.OFF);
     private Signal applied;
+    private boolean pendingTail;
 
     public AudioGainProcessor() { this(null); }
     public AudioGainProcessor(GainProvider provider) { gainProvider = provider; }
@@ -104,6 +106,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
     }
 
     @Override protected void onFlush() {
+        pendingTail = false;
         resetMeter();
         dynamics.resetStreamBuffers();
         lastAppliedGain = 1f;
@@ -113,7 +116,47 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         }
     }
 
+    @Override protected void onQueueEndOfStream() {
+        // queueCalls is lifetime telemetry, not evidence that the current source has audio.
+        boolean drain = pendingTail && applied == requested && inputAudioFormat != AudioFormat.NOT_SET;
+        pendingTail = false;
+        if (!drain || getGain() <= 0.0001f) return;
+        int rate = inputAudioFormat.sampleRate;
+        int channels = inputAudioFormat.channelCount;
+        int bytesPerFrame = inputAudioFormat.bytesPerFrame;
+        if (rate <= 0 || channels <= 0 || bytesPerFrame <= 0) return;
+        int tailFrames = CarAudioV8Engine.delayFrames(rate);
+        int bytes = tailFrames * bytesPerFrame;
+        if (bytes <= 0) return;
+        int blockFrames = Math.max(1, rate / 100);
+        int blockSamples = blockFrames * channels;
+        if (scratch.length < blockSamples) scratch = new float[blockSamples];
+        boolean floats = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT;
+        float userGain = getGain();
+        float cabinNoiseFloorDb = latestCabinNoiseFloorDb();
+        ByteBuffer output = replaceOutputBuffer(bytes).order(ByteOrder.nativeOrder());
+        int remaining = tailFrames;
+        while (remaining > 0) {
+            int count = Math.min(remaining, blockFrames);
+            int samples = count * channels;
+            Arrays.fill(scratch, 0, samples, 0f);
+            dynamics.process(scratch, count, channels, rate, Mode.CAR_DIALOGUE_V8, userGain, cabinNoiseFloorDb);
+            for (int i = 0; i < samples; i++) {
+                float value = scratch[i];
+                if (floats) {
+                    output.putFloat(value);
+                } else {
+                    int quantized = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(value * PCM16_SCALE)));
+                    output.putShort((short) quantized);
+                }
+            }
+            remaining -= count;
+        }
+        output.flip();
+    }
+
     @Override protected void onReset() {
+        pendingTail = false;
         applied = null;
         dynamics.reset();
         queueCalls = 0;
@@ -131,6 +174,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
             applied = signal;
         }
         Mode mode = signal.mode;
+        pendingTail = false;
         long now = System.nanoTime();
         boolean report = changed || queueCalls == 0 || now - lastReportNs >= REPORT_INTERVAL_NS;
         if (report) lastReportNs = now;
@@ -193,6 +237,7 @@ public final class AudioGainProcessor extends BaseAudioProcessor {
         }
         output.put(input); // Exo supplies whole frames; do not drop any trailing bytes.
         output.flip();
+        pendingTail = mode == Mode.CAR_DIALOGUE_V8 && frames > 0 && userGain > 0.0001f;
         lastAppliedGain = appliedGain;
         if (frames > 0 && channels > 0) {
             windowPower += outputPower;
