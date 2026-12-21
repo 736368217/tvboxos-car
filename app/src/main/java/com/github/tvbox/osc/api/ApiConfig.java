@@ -712,7 +712,7 @@ public class ApiConfig {
                     return;
                 }
                 if (!TextUtils.isEmpty(error)) {
-                    LOG.i("echo---jar request failed attempt=" + (retryCount + 1));
+                    LOG.i("echo---jar request failed attempt=" + (retryCount + 1) + " err=" + error);
                 }
                 if (expected.isEmpty() && cache.exists()) {
                     loadJarAsync(cache, new JarLoadCallback() {

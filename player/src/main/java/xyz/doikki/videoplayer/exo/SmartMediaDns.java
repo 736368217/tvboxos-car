@@ -205,8 +205,16 @@ public final class SmartMediaDns implements Dns {
         // If a Clash/VPN Fake-IP failed OR all known system IPs for this host are now penalized,
         // activate direct DoH fallback for FAILURE_COOLDOWN_MS so dead Fake-IP routes self-heal.
         if (fallbackResolver != null && (isFakeIpString(ipAddress) || allPenalized)) {
-            fallbackModeUntilMs.put(hostKey, now + FAILURE_COOLDOWN_MS);
+            Long prev = fallbackModeUntilMs.put(hostKey, now + FAILURE_COOLDOWN_MS);
+            if (prev == null || prev <= now) {
+                logInfo("doh_fallback_active host=" + hostKey + " failedIp=" + ipAddress
+                        + " fakeIp=" + isFakeIpString(ipAddress) + " allPenalized=" + allPenalized);
+            }
         }
+    }
+
+    private static void logInfo(String message) {
+        try { android.util.Log.i("SmartMediaDns", message); } catch (RuntimeException ignored) { /* host JVM */ }
     }
 
     public void reportSuccess(String hostname, String ipAddress) {
@@ -241,7 +249,8 @@ public final class SmartMediaDns implements Dns {
     /** One typed tag per site GET. An earlier failure, a read timeout, or a concurrent
      * request for the same host must never authorize a second request. */
     public static final class SiteAttempt {
-        private volatile java.io.IOException connectFailure;
+        private volatile boolean hadConnectFailure;
+        private volatile boolean requestSent;
     }
 
     public Interceptor siteRetryInterceptor() {
@@ -250,12 +259,18 @@ public final class SmartMediaDns implements Dns {
             okhttp3.Request request = chain.request();
             SiteAttempt attempt = call.request().tag(SiteAttempt.class);
             if (attempt == null || !"GET".equals(request.method())) return chain.proceed(request);
-            attempt.connectFailure = null;
+            attempt.hadConnectFailure = false;
+            attempt.requestSent = false;
             try {
                 return chain.proceed(request);
-            } catch (java.net.ConnectException | java.net.SocketTimeoutException failure) {
-                if (failure != attempt.connectFailure || call.isCanceled() || Thread.currentThread().isInterrupted()
+            } catch (java.net.SocketException | java.net.SocketTimeoutException
+                     | javax.net.ssl.SSLException failure) {
+                if (!attempt.hadConnectFailure || attempt.requestSent
+                        || call.isCanceled() || Thread.currentThread().isInterrupted()
                         || !hasActiveFallback(request.url().host())) throw failure;
+                logInfo("site_retry_doh host=" + request.url().host() + " err=" + failure.getClass().getSimpleName());
+                attempt.hadConnectFailure = false;
+                attempt.requestSent = false;
                 return chain.proceed(request);
             }
         };
@@ -269,10 +284,38 @@ public final class SmartMediaDns implements Dns {
                 final SiteAttempt attempt = call.request().tag(SiteAttempt.class);
                 return new EventListener() {
                     private String host = call.request().url().host();
+                    private String lastDirectIp = null;
+                    private boolean tlsInProgress = false;
 
                     @Override public void dnsStart(Call c, String domainName) {
                         // A CDN hop or redirect may be connecting to a different host.
                         host = domainName;
+                    }
+
+                    @Override
+                    public void connectStart(Call c, InetSocketAddress inetSocketAddress, Proxy proxy) {
+                        tlsInProgress = false;
+                        if (proxy == null || proxy.type() == Proxy.Type.DIRECT) {
+                            InetAddress addr = inetSocketAddress != null ? inetSocketAddress.getAddress() : null;
+                            lastDirectIp = addr != null ? addr.getHostAddress() : null;
+                        } else {
+                            lastDirectIp = null;
+                        }
+                    }
+
+                    @Override
+                    public void secureConnectStart(Call c) {
+                        tlsInProgress = true;
+                    }
+
+                    @Override
+                    public void secureConnectEnd(Call c, okhttp3.Handshake handshake) {
+                        tlsInProgress = false;
+                    }
+
+                    @Override
+                    public void requestHeadersStart(Call c) {
+                        if (attempt != null) attempt.requestSent = true;
                     }
 
                     @Override
@@ -289,12 +332,22 @@ public final class SmartMediaDns implements Dns {
                     @Override
                     public void connectFailed(Call c, InetSocketAddress inetSocketAddress,
                                               Proxy proxy, Protocol protocol, java.io.IOException ioe) {
+                        tlsInProgress = false;
                         if (!c.isCanceled() && (proxy == null || proxy.type() == Proxy.Type.DIRECT)) {
                             InetAddress addr = inetSocketAddress != null ? inetSocketAddress.getAddress() : null;
                             if (addr != null) {
-                                if (attempt != null) attempt.connectFailure = ioe;
+                                if (attempt != null) attempt.hadConnectFailure = true;
                                 reportFailure(host, addr.getHostAddress());
                             }
+                        }
+                    }
+
+                    @Override
+                    public void callFailed(Call c, java.io.IOException ioe) {
+                        if (tlsInProgress && !c.isCanceled() && lastDirectIp != null) {
+                            tlsInProgress = false;
+                            if (attempt != null) attempt.hadConnectFailure = true;
+                            reportFailure(host, lastDirectIp);
                         }
                     }
                 };

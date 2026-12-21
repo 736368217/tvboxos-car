@@ -97,24 +97,36 @@ public class RemoteServer extends NanoHTTPD {
         return address.isEmpty() ? "" : address + page + "?pair=" + PANEL.issue(LanAccess.now());
     }
 
+    private static Response deny(IHTTPSession session, String path, String reason) {
+        String ip = "";
+        try { ip = session != null ? session.getRemoteIpAddress() : ""; } catch (Throwable ignored) {}
+        LOG.i("echo-remote-deny path=" + path + " ip=" + ip + " reason=" + reason);
+        return createPlainTextResponse(Response.Status.FORBIDDEN, "Open the panel on this device and scan its QR code.");
+    }
+
     private static Response deny() {
         return createPlainTextResponse(Response.Status.FORBIDDEN, "Open the panel on this device and scan its QR code.");
     }
 
     private static Response authorize(IHTTPSession session, String path) {
         Map<String, String> headers = session.getHeaders();
-        if (headers == null) return deny();
+        if (headers == null) return deny(session, path, "no_headers");
         String origin = headers.get("origin");
-        if (origin != null && !origin.equalsIgnoreCase("http://" + headers.get("host"))) return deny();
+        if (origin != null && !origin.equalsIgnoreCase("http://" + headers.get("host"))) {
+            return deny(session, path, "origin_mismatch");
+        }
         long now = LanAccess.now();
         // A panel cookie never authorizes the diagnostic archive, even on loopback.
         if ("/diag.zip".equals(path)) {
-            return EXPORT.accepts(headers.get("x-diag-token"), now) ? null : deny();
+            return EXPORT.accepts(headers.get("x-diag-token"), now) ? null : deny(session, path, "diag_token");
         }
         if (isLoopbackRemote(session) || isCastRequest(session, path, now)) return null;
+        boolean internalPlaybackPath = isProxyRequest(path, session.getParms()) || path.startsWith("/cache")
+                || path.equals("/dns-query") || path.startsWith("/dash/") || path.startsWith("/proxyM3u8");
+        // Allow requests from this device's own local interface IP (e.g. spider Proxy.getUrl(false)).
+        if (internalPlaybackPath && isLocalSelfRemote(session)) return null;
         // A remote panel grant doesn't authorize internal playback and DNS endpoints.
-        if (isProxyRequest(path, session.getParms()) || path.startsWith("/cache") || path.equals("/dns-query")
-                || path.startsWith("/dash/") || path.startsWith("/proxyM3u8")) return deny();
+        if (internalPlaybackPath) return deny(session, path, "internal_non_local");
         if (session.getMethod() == Method.GET && LanAccess.entryPage(path)) {
             String pair = session.getParms().get("pair");
             if (PANEL.accepts(pair, now)) {
@@ -127,18 +139,50 @@ public class RemoteServer extends NanoHTTPD {
                 return response;
             }
         }
-        return PANEL.acceptsCookie(headers.get("cookie"), now) ? null : deny();
+        return PANEL.acceptsCookie(headers.get("cookie"), now) ? null : deny(session, path, "no_cookie");
     }
 
     private static boolean isLoopbackRemote(IHTTPSession session) {
         try {
-            String ip = session.getRemoteIpAddress();
-            if (ip == null) return false;
-            ip = ip.trim();
-            return "127.0.0.1".equals(ip) || "::1".equals(ip) || "0:0:0:0:0:0:0:1".equals(ip);
+            String ip = normalizeRemoteIp(session.getRemoteIpAddress());
+            if (ip == null || ip.isEmpty()) return false;
+            if ("127.0.0.1".equals(ip) || "::1".equals(ip) || "0:0:0:0:0:0:0:1".equals(ip)) return true;
+            return InetAddress.getByName(ip).isLoopbackAddress();
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** True only when the peer IP equals one of this device's own local interface addresses. */
+    private static boolean isLocalSelfRemote(IHTTPSession session) {
+        try {
+            String ip = normalizeRemoteIp(session.getRemoteIpAddress());
+            if (ip == null || ip.isEmpty()) return false;
+            InetAddress remote = InetAddress.getByName(ip);
+            if (remote.isLoopbackAddress()) return true;
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            if (ifaces == null) return false;
+            while (ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    if (remote.equals(addrs.nextElement())) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static String normalizeRemoteIp(String raw) {
+        if (raw == null) return null;
+        String ip = raw.trim();
+        int pct = ip.indexOf('%');
+        if (pct > 0) ip = ip.substring(0, pct);
+        if (ip.startsWith("[") && ip.endsWith("]")) ip = ip.substring(1, ip.length() - 1);
+        String lower = ip.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("::ffff:")) return ip.substring(7);
+        return ip;
     }
 
     public static String m3u8Content;

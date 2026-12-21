@@ -81,6 +81,26 @@ public final class SiteRetryHostTest {
         cancelled.cancel();
         expectFailure(cancelled);
         check(sockets.attempts == 3, "no connection for a cancelled call");
-        System.out.println("SiteRetryHostTest PASS connect=2 read=1 post=1 cancelled=0");
+
+        // Multi-IP primary failure: OkHttp throws first IP's exception while EventListener records last IP's.
+        // siteRetryInterceptor must still retry once via DoH fallback.
+        AtomicInteger multiFallback = new AtomicInteger();
+        SmartMediaDns multiDns = new SmartMediaDns(
+                host -> java.util.Arrays.asList(
+                        InetAddress.getByName("198.18.0.41"),
+                        InetAddress.getByName("198.18.0.42")),
+                host -> {
+                    multiFallback.incrementAndGet();
+                    return Collections.singletonList(InetAddress.getByName("192.0.2.22"));
+                }, null);
+        NoNetwork multiSockets = new NoNetwork();
+        OkHttpClient multiClient = new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).socketFactory(multiSockets)
+                .dns(multiDns).eventListenerFactory(multiDns.createEventListenerFactory())
+                .addInterceptor(multiDns.siteRetryInterceptor()).build();
+        expectFailure(multiClient.newCall(request().get().build()));
+        check(multiFallback.get() == 1 && multiSockets.attempts == 3,
+                "multi-IP connect failure must retry via DoH fallback: fallback="
+                        + multiFallback.get() + " attempts=" + multiSockets.attempts);
+        System.out.println("SiteRetryHostTest PASS connect=2 read=1 post=1 cancelled=0 multiIpRetry=1");
     }
 }

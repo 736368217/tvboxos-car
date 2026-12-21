@@ -133,10 +133,12 @@ public class PlayFragment extends BaseLazyFragment {
     private static final int MSG_PARSE_TIMEOUT = 100;
     private static final int MSG_RESOLVE_PLAY_URL_TIMEOUT = 101;
     private static final int MSG_SWITCH_LINE_PLAY_TIMEOUT = 102;
-    // r96：实车「直连打开要等 30 秒以上才正常」= 两个超时串联（15s 解析 + 20s 起播）在等死线路。
-    // 缩短到 8s 后，失败线路很快让位给下一条，首帧等待不再被单条坏线路吃满。
-    private static final long RESOLVE_PLAY_URL_TIMEOUT_MS = 8 * 1000L;
-    private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 8 * 1000L;
+    // r123：起播超时放宽到 12s，且已在活跃拉流（有实际下载字节/速率）时允许顺延一次 +8s，
+    // 避免蜂窝慢首片误杀「爱动漫」导致提前回退其他站源。
+    private static final long RESOLVE_PLAY_URL_TIMEOUT_MS = 10 * 1000L;
+    private static final long SWITCH_LINE_PLAY_TIMEOUT_MS = 12 * 1000L;
+    private static final long SWITCH_LINE_LOADING_EXTEND_MS = 8 * 1000L;
+    private boolean switchLineTimeoutExtended;
     private MyVideoView mVideoView;
     private TextView mPlayLoadTip;
     private ImageView mPlayLoadErr;
@@ -2429,7 +2431,9 @@ public class PlayFragment extends BaseLazyFragment {
             return;
         }
         cancelPlayTimeout();
-        LOG.i("echo-switchLinePlay start timeout");
+        switchLineTimeoutExtended = false;
+        LOG.i("echo-switchLinePlay start timeout ms=" + SWITCH_LINE_PLAY_TIMEOUT_MS
+                + " source=" + sourceKey + " flag=" + (mVodInfo == null ? "" : mVodInfo.playFlag));
         mHandler.sendEmptyMessageDelayed(MSG_SWITCH_LINE_PLAY_TIMEOUT, SWITCH_LINE_PLAY_TIMEOUT_MS);
     }
 
@@ -2488,9 +2492,13 @@ public class PlayFragment extends BaseLazyFragment {
     void markPlaybackStarted() {
         playbackStarted = true;
         cancelPlayTimeout();
+        Activity activity = getActivity();
+        if (activity instanceof DetailActivity) {
+            ((DetailActivity) activity).onCurrentPlaybackStarted();
+        }
     }
 
-    boolean isPlaybackStarted() {
+    public boolean isPlaybackStarted() {
         if (playbackStarted) return true;
         if (mVideoView == null) return false;
         int state = mVideoView.getCurrentPlayState();
@@ -2527,10 +2535,29 @@ public class PlayFragment extends BaseLazyFragment {
 
     void handleSwitchLinePlayTimeout() {
         int state = mVideoView == null ? -1 : mVideoView.getCurrentPlayState();
-        LOG.i("echo-switchLinePlay timeout state: " + state + ", started: " + playbackStarted);
+        long speedKBps = xyz.doikki.videoplayer.exo.ExoTransferSpeedTracker.get().bytesPerSecond() / 1024L;
+        long deliveredKB = -1L;
+        if (mVideoView != null && mVideoView.getMediaPlayer() instanceof ExoPlayer) {
+            deliveredKB = ((ExoPlayer) mVideoView.getMediaPlayer()).getHlsDeliveredBytes() / 1024L;
+        }
+        LOG.i("echo-switchLinePlay timeout state=" + state + " started=" + playbackStarted
+                + " source=" + sourceKey + " flag=" + (mVodInfo == null ? "" : mVodInfo.playFlag)
+                + " speedKBps=" + speedKBps + " deliveredKB=" + deliveredKB
+                + " extended=" + switchLineTimeoutExtended + " url=" + webPlayUrl);
         if (isPlaybackStarted()) {
             cancelPlayTimeout();
             hideTipOnUiThread();
+            return;
+        }
+        // 已在拉流（有实际切片读入或持续下载速率）时顺延一次，不误杀慢首帧的正常源。
+        boolean activelyLoading = (state == VideoView.STATE_PREPARING || state == VideoView.STATE_BUFFERING)
+                && (deliveredKB >= 64L || speedKBps >= 32L);
+        if (!switchLineTimeoutExtended && activelyLoading) {
+            switchLineTimeoutExtended = true;
+            LOG.i("echo-switchLinePlay defer loading +" + SWITCH_LINE_LOADING_EXTEND_MS + "ms"
+                    + " speedKBps=" + speedKBps + " deliveredKB=" + deliveredKB);
+            mHandler.removeMessages(MSG_SWITCH_LINE_PLAY_TIMEOUT);
+            mHandler.sendEmptyMessageDelayed(MSG_SWITCH_LINE_PLAY_TIMEOUT, SWITCH_LINE_LOADING_EXTEND_MS);
             return;
         }
         LOG.i("echo-switchLinePlay timeout, try next line");

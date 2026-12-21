@@ -292,13 +292,32 @@ public class Global {
     }
 
     private JSObject req(String url, JSObject options) {
+        long t0 = android.os.SystemClock.elapsedRealtime();
         try {
             Req req = Req.objectFrom(JSUtils.toJsonObject(options).toString());
             try (Response res = Connect.to(url, req).execute()) {
+                if (!res.isSuccessful()) {
+                    com.github.tvbox.osc.util.LOG.i("echo-js-http status=" + res.code()
+                            + " ms=" + (android.os.SystemClock.elapsedRealtime() - t0)
+                            + " host=" + safeHost(url));
+                }
                 return Connect.success(runtime, req, res);
             }
         } catch (Exception e) {
+            com.github.tvbox.osc.util.LOG.i("echo-js-http error=" + e.getClass().getSimpleName()
+                    + ":" + e.getMessage()
+                    + " ms=" + (android.os.SystemClock.elapsedRealtime() - t0)
+                    + " host=" + safeHost(url));
             return Connect.error(runtime);
+        }
+    }
+
+    private static String safeHost(String url) {
+        try {
+            okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(url);
+            return parsed != null ? parsed.host() + parsed.encodedPath() : String.valueOf(url);
+        } catch (Throwable ignored) {
+            return String.valueOf(url);
         }
     }
 
@@ -307,8 +326,16 @@ public class Global {
     public JSObject _http(String url, JSObject options) {
         JSFunction complete = options.getJSFunction("complete");
         if (complete == null) return req(url, options);
-        Req req = Req.objectFrom(JSUtils.toJsonObject(options).toString());
-        Connect.to(url, req).enqueue(getCallback(complete, req));
+        if (destroyed || executor.isShutdown()) return null;
+        complete.hold();
+        try {
+            Req req = Req.objectFrom(JSUtils.toJsonObject(options).toString());
+            Connect.to(url, req).enqueue(getCallback(complete, req, url, android.os.SystemClock.elapsedRealtime()));
+        } catch (Throwable error) {
+            complete.release();
+            com.github.tvbox.osc.util.LOG.i("echo-js-http enqueue-error=" + error.getClass().getSimpleName()
+                    + " host=" + safeHost(url));
+        }
         return null;
     }
 
@@ -338,7 +365,7 @@ public class Global {
         }
     }
 
-    private Callback getCallback(JSFunction complete, Req req) {
+    private Callback getCallback(JSFunction complete, Req req, String url, long startedMs) {
         return new Callback() {
             @Override
             public void onResponse(@NonNull Call call, @NonNull Response res) {
@@ -348,10 +375,17 @@ public class Global {
                 Map<String, List<String>> parsedHeaders = null;
                 byte[] parsedBody = null;
                 try (Response ignored = res) {
+                    if (!res.isSuccessful()) {
+                        com.github.tvbox.osc.util.LOG.i("echo-js-http async status=" + res.code()
+                                + " ms=" + (android.os.SystemClock.elapsedRealtime() - startedMs)
+                                + " host=" + safeHost(url));
+                    }
                     parsedHeaders = res.headers().toMultimap();
                     parsedBody = res.body() != null ? res.body().bytes() : new byte[0];
                     readOk = true;
                 } catch (Exception ignoredEx) {
+                    com.github.tvbox.osc.util.LOG.i("echo-js-http async read-error=" + ignoredEx.getClass().getSimpleName()
+                            + " host=" + safeHost(url));
                 }
                 if (destroyed || executor.isShutdown()) return;
                 final boolean ok = readOk;
@@ -359,11 +393,15 @@ public class Global {
                 bodyBytes = parsedBody;
                 try {
                     executor.submit(() -> {
-                        if (destroyed || runtime == null) return;
-                        JSObject result = ok
-                                ? Connect.success(runtime, req, headers, bodyBytes)
-                                : Connect.error(runtime);
-                        complete.call(result);
+                        try {
+                            if (destroyed || runtime == null) return;
+                            JSObject result = ok
+                                    ? Connect.success(runtime, req, headers, bodyBytes)
+                                    : Connect.error(runtime);
+                            complete.call(result);
+                        } finally {
+                            try { complete.release(); } catch (Throwable ignored) {}
+                        }
                     });
                 } catch (RejectedExecutionException ignored) {
                 }
@@ -371,11 +409,19 @@ public class Global {
 
             @Override
             public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                com.github.tvbox.osc.util.LOG.i("echo-js-http async error=" + e.getClass().getSimpleName()
+                        + ":" + e.getMessage()
+                        + " ms=" + (android.os.SystemClock.elapsedRealtime() - startedMs)
+                        + " host=" + safeHost(url));
                 if (destroyed || executor.isShutdown()) return;
                 try {
                     executor.submit(() -> {
-                        if (destroyed || runtime == null) return;
-                        complete.call(Connect.error(runtime));
+                        try {
+                            if (destroyed || runtime == null) return;
+                            complete.call(Connect.error(runtime));
+                        } finally {
+                            try { complete.release(); } catch (Throwable ignored) {}
+                        }
                     });
                 } catch (RejectedExecutionException ignored) {
                 }

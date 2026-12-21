@@ -93,7 +93,8 @@ public class DetailActivity extends BaseActivity {
     private static final String STATE_FULL_WINDOWS = "detail_full_windows";
     private static final String DETAIL_FALLBACK_SEARCH_TAG = "detail_fallback_search";
     public static final String EXTRA_DETAIL_FALLBACK_CANDIDATES = "detailFallbackCandidates";
-    private static final int DETAIL_FALLBACK_MAX_SEARCH = 20;
+    private static final int DETAIL_FALLBACK_MAX_SEARCH = 12;
+    private static final int DETAIL_FALLBACK_CONCURRENCY = 4;
     private static final long DETAIL_FALLBACK_SEARCH_TIMEOUT_MS = 8000L;
     private static final long DETAIL_FALLBACK_DETAIL_TIMEOUT_MS = 6000L;
     private LinearLayout llLayout;
@@ -1157,6 +1158,7 @@ public class DetailActivity extends BaseActivity {
         }
         detailFallbackKeepCurrentDetail = mVideo != null && vodInfo != null
                 && vodInfo.seriesMap != null && !vodInfo.seriesMap.isEmpty();
+        detailFallbackManual = manual;
         llLayout.removeCallbacks(detailFallbackDetailTimeout);
         captureDetailFallbackEpisode();
         if (mVideo != null && !TextUtils.isEmpty(mVideo.name)) {
@@ -1326,9 +1328,12 @@ public class DetailActivity extends BaseActivity {
         }
 
         stopDetailFallbackSearchExecutor();
-        detailFallbackSearchExecutor = Executors.newFixedThreadPool(DETAIL_FALLBACK_MAX_SEARCH);
+        detailFallbackSearchExecutor = Executors.newFixedThreadPool(DETAIL_FALLBACK_CONCURRENCY);
         detailFallbackBatchToken = detailFallbackToken + "_batch_" + (++detailFallbackBatchIndex);
         int batchEnd = Math.min(detailFallbackNextSourceIndex + DETAIL_FALLBACK_MAX_SEARCH, detailFallbackSourceOrder.size());
+        LOG.i("echo-detail fallback batch=" + detailFallbackBatchIndex
+                + " count=" + (batchEnd - detailFallbackNextSourceIndex)
+                + " concurrency=" + DETAIL_FALLBACK_CONCURRENCY);
         while (detailFallbackNextSourceIndex < batchEnd) {
             final String searchKey = detailFallbackSourceOrder.get(detailFallbackNextSourceIndex++);
             final String searchTitle = detailFallbackTitle;
@@ -1352,11 +1357,16 @@ public class DetailActivity extends BaseActivity {
             return;
         }
         detailFallbackSearchTimeoutScheduled = false;
-        LOG.i("echo-detail fallback search timeout: " + detailFallbackBatchToken);
-        // Keep the current 20 searches alive so late results can be used by the next fallback source.
+        LOG.i("echo-detail fallback search timeout: " + detailFallbackBatchToken
+                + " pending=" + detailFallbackPendingSources.size()
+                + " candidates=" + detailFallbackCandidates.size());
+        // Stop background search threads promptly so they never starve video decoding / UI.
         detailFallbackSearching = false;
+        detailFallbackSearchCollecting = false;
         detailFallbackSearchTimedOut = true;
         detailFallbackNextSourceIndex = detailFallbackSourceOrder.size();
+        stopDetailFallbackSearchExecutor();
+        OkGo.getInstance().cancelTag(DETAIL_FALLBACK_SEARCH_TAG);
         if (!detailFallbackLoadingCandidate) {
             LOG.i("echo-detail fallback candidates: " + detailFallbackCandidates.size());
             if (!detailFallbackCandidates.isEmpty()) {
@@ -1367,7 +1377,21 @@ public class DetailActivity extends BaseActivity {
         }
     }
 
+    /** 当前片源在自动回退期间已成功起播时，立即终止自动回退，防止正在播放的视频被其它源顶掉。 */
+    public void onCurrentPlaybackStarted() {
+        if (detailFallbackActive && detailFallbackKeepCurrentDetail && !detailFallbackManual) {
+            LOG.i("echo-detail fallback cancelled: current source started playing");
+            resetDetailFallback();
+        }
+    }
+
     private void loadNextDetailFallbackSource() {
+        if (detailFallbackKeepCurrentDetail && !detailFallbackManual
+                && playFragment != null && playFragment.isPlaybackStarted()) {
+            LOG.i("echo-detail fallback aborted before switch: current source already playing");
+            resetDetailFallback();
+            return;
+        }
         while (!detailFallbackCandidates.isEmpty()) {
             Movie.Video video = detailFallbackCandidates.remove(0);
             String candidateKey = getDetailFallbackKey(video.sourceKey, video.id);
@@ -1539,6 +1563,7 @@ public class DetailActivity extends BaseActivity {
         detailFallbackDetailTimedOut = false;
         detailFallbackSearchTimeoutScheduled = false;
         detailFallbackKeepCurrentDetail = false;
+        detailFallbackManual = false;
         detailFallbackLoadingCandidate = false;
         detailFallbackBatchIndex = 0;
         detailFallbackNextSourceIndex = 0;
@@ -1646,6 +1671,7 @@ public class DetailActivity extends BaseActivity {
     private boolean detailFallbackDetailTimedOut;
     private boolean detailFallbackSearchTimeoutScheduled;
     private boolean detailFallbackKeepCurrentDetail;
+    private boolean detailFallbackManual;
     private boolean detailFallbackLoadingCandidate;
     private int detailFallbackRequestIndex;
     private int detailFallbackBatchIndex;

@@ -67,6 +67,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final AtomicBoolean mFrameAvailable = new AtomicBoolean();
     private final AtomicLong mSourceFrameArrivals = new AtomicLong();
+    private final AtomicLong mMissedFrameArrivals = new AtomicLong();
     private final AtomicBoolean mResetHistory = new AtomicBoolean();
     private final FloatBuffer mPositions = buffer(-1,-1, 1,-1, -1,1, 1,1);
     private final FloatBuffer mCoordinates = buffer(0,0, 1,0, 0,1, 1,1);
@@ -119,14 +120,20 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private volatile boolean mRuntimeSrActive, mRuntimeInterpolationActive, mRuntimeColourActive;
     private volatile long mLastBlendNs;
     private volatile String mPostProcessFailure = "";
-    private long mLastOutputNs, mStatsStartNs, mStatsSource, mStatsOutput, mStatsMixed;
+    private long mLastOutputNs, mStatsStartNs, mStatsSource, mStatsOutput, mStatsMixed, mStatsMissed;
+    private long mStatsDrawTotalNs, mStatsDrawMaxNs, mStatsDrawCount;
     private boolean mLoggedSr, mLastSrActive;
     private int mDrawErrors;
     /** 新档位管线（4 帧 ring + 新 shader）是否可用；按需懒编译，不可用时自动走回原 2 帧基线管线。 */
     private boolean mTierPipelineOk;
     private boolean mTierShadersAttempted;
-    /** 方案 v2.0 原版多 Pass 程序与中间目标（按需懒编译）。 */
+    /** 方案 v2.0 原版多 Pass 程序与中间目标（按需懒编译）及缓存的 attribute/uniform 句柄。 */
     private int mCubicProgram, mFlowEstProgram, mFlowWarpProgram, mEasuProgram, mRcasProgram;
+    private int mCubicPos, mCubicTex, mCubicAlpha, mCubicB;
+    private int mFlowEstPos, mFlowEstTex, mFlowEstInvSize;
+    private int mFlowWarpPos, mFlowWarpTex, mFlowWarpInvSize, mFlowWarpAlpha;
+    private int mEasuPos, mEasuTex, mEasuSrcSize;
+    private int mRcasPos, mRcasTex, mRcasInvDstSize, mRcasSharpness;
     private boolean mDocPipelineOk;
     private boolean mDocShadersAttempted;
     private int mFlowFbo, mFlowTexture;
@@ -134,7 +141,11 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     /** 超分 3 档：ACNet 多 Pass 模型 + 亮度/色度合成程序（按需懒编译）。 */
     private MpvHookPipeline mAnimePipeline;
     private int mAnimeCompositeProgram, mAnimeLumaProgram;
+    private int mAnimeCompPos, mAnimeCompTex, mAnimeLumaPos, mAnimeLumaTex;
     private boolean mAnimeShadersAttempted;
+    /** 缓存同一源帧的 ACNet 亮度重建结果：MEMC 连续渲染模式下 alpha==0 的重复帧直接复用，减少 ~50% GPU 负载。 */
+    private int mAnimeCachedSrcTex, mAnimeCachedSrcW, mAnimeCachedSrcH, mAnimeCachedLumaTex;
+    private long mAnimeCachedSourceFrame = -1L;
     /** 喂给 ACNet 的亮度平面（源分辨率）。 */
     private int mSrcLumaFbo, mSrcLumaTexture, mSrcLumaW, mSrcLumaH;
     private boolean mAnimeTried;
@@ -445,8 +456,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private void resetFpsStats() {
         mSourceFps = mOutputFps = 0f;
         mStatsStartNs = mLastOutputNs = 0;
-        mStatsSource = mStatsOutput = mStatsMixed = 0;
+        mStatsSource = mStatsOutput = mStatsMixed = mStatsMissed = 0;
+        mStatsDrawTotalNs = mStatsDrawMaxNs = mStatsDrawCount = 0;
         mSourceFrameArrivals.set(0);
+        mMissedFrameArrivals.set(0);
         mLastBlendNs = 0;
     }
     private void updateRenderMode() {
@@ -664,7 +677,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         return mTierPipelineOk;
     }
 
-    /** 懒编译方案 v2.0 多 Pass 程序（FSR EASU/RCAS、4 帧 Cubic、Safe-Flow）。 */
+    /** 懒编译方案 v2.0 多 Pass 程序（FSR EASU/RCAS、4 帧 Cubic、Safe-Flow），并缓存全部句柄。 */
     private boolean ensureDocShaders() {
         if (mDocShadersAttempted) return mDocPipelineOk;
         mDocShadersAttempted = true;
@@ -675,13 +688,55 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mRcasProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, VideoDocShaders.FSR_RCAS);
         mDocPipelineOk = mCubicProgram != 0 && mFlowEstProgram != 0 && mFlowWarpProgram != 0
                 && mEasuProgram != 0 && mRcasProgram != 0;
+        if (mDocPipelineOk) {
+            GLES20.glUseProgram(mCubicProgram);
+            mCubicPos = GLES20.glGetAttribLocation(mCubicProgram, "aPosition");
+            mCubicTex = GLES20.glGetAttribLocation(mCubicProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mCubicProgram, "uFrameMinus1"), 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mCubicProgram, "uFrame0"), 1);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mCubicProgram, "uFrame1"), 2);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mCubicProgram, "uFrame2"), 3);
+            mCubicAlpha = GLES20.glGetUniformLocation(mCubicProgram, "uAlpha");
+            mCubicB = GLES20.glGetUniformLocation(mCubicProgram, "uMitchellB");
+
+            GLES20.glUseProgram(mFlowEstProgram);
+            mFlowEstPos = GLES20.glGetAttribLocation(mFlowEstProgram, "aPosition");
+            mFlowEstTex = GLES20.glGetAttribLocation(mFlowEstProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowEstProgram, "uPrevLuma480p"), 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowEstProgram, "uCurrLuma480p"), 1);
+            mFlowEstInvSize = GLES20.glGetUniformLocation(mFlowEstProgram, "uInvSize480p");
+
+            GLES20.glUseProgram(mFlowWarpProgram);
+            mFlowWarpPos = GLES20.glGetAttribLocation(mFlowWarpProgram, "aPosition");
+            mFlowWarpTex = GLES20.glGetAttribLocation(mFlowWarpProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowWarpProgram, "uFrameMinus1"), 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowWarpProgram, "uFrame0"), 1);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowWarpProgram, "uFrame1"), 2);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowWarpProgram, "uFrame2"), 3);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mFlowWarpProgram, "uFlowTex480p"), 4);
+            mFlowWarpInvSize = GLES20.glGetUniformLocation(mFlowWarpProgram, "uFlowInvSize");
+            mFlowWarpAlpha = GLES20.glGetUniformLocation(mFlowWarpProgram, "uAlpha");
+
+            GLES20.glUseProgram(mEasuProgram);
+            mEasuPos = GLES20.glGetAttribLocation(mEasuProgram, "aPosition");
+            mEasuTex = GLES20.glGetAttribLocation(mEasuProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mEasuProgram, "uInputTex"), 0);
+            mEasuSrcSize = GLES20.glGetUniformLocation(mEasuProgram, "uSrcSize");
+
+            GLES20.glUseProgram(mRcasProgram);
+            mRcasPos = GLES20.glGetAttribLocation(mRcasProgram, "aPosition");
+            mRcasTex = GLES20.glGetAttribLocation(mRcasProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mRcasProgram, "uEasuTex"), 0);
+            mRcasInvDstSize = GLES20.glGetUniformLocation(mRcasProgram, "uInvDstSize");
+            mRcasSharpness = GLES20.glGetUniformLocation(mRcasProgram, "uSharpnessStop");
+        }
         Log.i(TAG, "doc_pipeline cubic=" + mCubicProgram + " flowEst=" + mFlowEstProgram
                 + " flowWarp=" + mFlowWarpProgram + " easu=" + mEasuProgram + " rcas=" + mRcasProgram
                 + " ok=" + mDocPipelineOk);
         return mDocPipelineOk;
     }
 
-    /** 懒编译超分 3 档 ACNet 亮度/色度合成程序。 */
+    /** 懒编译超分 3 档 ACNet 亮度/色度合成程序，并缓存全部句柄。 */
     private boolean ensureAnimeShaders() {
         if (mAnimeShadersAttempted) return mAnimeCompositeProgram != 0 && mAnimeLumaProgram != 0;
         mAnimeShadersAttempted = true;
@@ -689,6 +744,19 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                 VideoDocShaders.ANIME_COMPOSITE);
         mAnimeLumaProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX,
                 VideoDocShaders.LUMA_PREFILTER);
+        if (mAnimeCompositeProgram != 0) {
+            GLES20.glUseProgram(mAnimeCompositeProgram);
+            mAnimeCompPos = GLES20.glGetAttribLocation(mAnimeCompositeProgram, "aPosition");
+            mAnimeCompTex = GLES20.glGetAttribLocation(mAnimeCompositeProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeProgram, "uLumaTex"), 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeProgram, "uSrcTex"), 1);
+        }
+        if (mAnimeLumaProgram != 0) {
+            GLES20.glUseProgram(mAnimeLumaProgram);
+            mAnimeLumaPos = GLES20.glGetAttribLocation(mAnimeLumaProgram, "aPosition");
+            mAnimeLumaTex = GLES20.glGetAttribLocation(mAnimeLumaProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeLumaProgram, "uTexture"), 0);
+        }
         return mAnimeCompositeProgram != 0 && mAnimeLumaProgram != 0;
     }
     @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
@@ -865,6 +933,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                 }
             }
             if (!postProcess) drawColour(0, width, height, configuration.preset);
+            long drawElapsedNs = System.nanoTime() - now;
+            mStatsDrawTotalNs += drawElapsedNs;
+            if (drawElapsedNs > mStatsDrawMaxNs) mStatsDrawMaxNs = drawElapsedNs;
+            mStatsDrawCount++;
             mOutputFrames++;
             mLastOutputNs = now;
             if (mOutputFrames <= 3 || mOutputFrames % 100 == 0) {
@@ -889,7 +961,9 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mReleased || texture != mSurfaceTexture) return;
         mFrameArrivalNs = System.nanoTime();
         mSourceFrameArrivals.incrementAndGet();
-        mFrameAvailable.set(true);
+        if (mFrameAvailable.getAndSet(true)) {
+            mMissedFrameArrivals.incrementAndGet();
+        }
         requestRender();
     }
 
@@ -1143,14 +1217,14 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (tier == VideoEnhanceTiers.MEMC_CUBIC) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSynthFbo);
             GLES20.glViewport(0, 0, width, height);
-            bindUniformTexture(mCubicProgram, "uFrameMinus1", 0, mFrameTextures[f0]);
-            bindUniformTexture(mCubicProgram, "uFrame0", 1, mFrameTextures[f1]);
-            bindUniformTexture(mCubicProgram, "uFrame1", 2, mFrameTextures[f2]);
-            bindUniformTexture(mCubicProgram, "uFrame2", 3, mFrameTextures[f2]);
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(mCubicProgram, "uAlpha"), phase);
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(mCubicProgram, "uMitchellB"), 0f);
-            drawQuad(GLES20.glGetAttribLocation(mCubicProgram, "aPosition"),
-                    GLES20.glGetAttribLocation(mCubicProgram, "aTexCoord"));
+            GLES20.glUseProgram(mCubicProgram);
+            bindFrameTexture(0, mFrameTextures[f0]);
+            bindFrameTexture(1, mFrameTextures[f1]);
+            bindFrameTexture(2, mFrameTextures[f2]);
+            bindFrameTexture(3, mFrameTextures[f2]);
+            GLES20.glUniform1f(mCubicAlpha, phase);
+            GLES20.glUniform1f(mCubicB, 0f);
+            drawQuad(mCubicPos, mCubicTex);
             unbindFrameTextures(4);
             return mSynthTexture;
         }
@@ -1158,26 +1232,24 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         // Pass 1: 480p 光流
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mFlowFbo);
         GLES20.glViewport(0, 0, FLOW_W, FLOW_H);
-        bindUniformTexture(mFlowEstProgram, "uPrevLuma480p", 0, mFrameTextures[f1]);
-        bindUniformTexture(mFlowEstProgram, "uCurrLuma480p", 1, mFrameTextures[f2]);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(mFlowEstProgram, "uInvSize480p"),
-                1f / FLOW_W, 1f / FLOW_H);
-        drawQuad(GLES20.glGetAttribLocation(mFlowEstProgram, "aPosition"),
-                GLES20.glGetAttribLocation(mFlowEstProgram, "aTexCoord"));
+        GLES20.glUseProgram(mFlowEstProgram);
+        bindFrameTexture(0, mFrameTextures[f1]);
+        bindFrameTexture(1, mFrameTextures[f2]);
+        GLES20.glUniform2f(mFlowEstInvSize, 1f / FLOW_W, 1f / FLOW_H);
+        drawQuad(mFlowEstPos, mFlowEstTex);
         unbindFrameTextures(2);
         // Pass 2: 三重防伪影锁合成
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSynthFbo);
         GLES20.glViewport(0, 0, width, height);
-        bindUniformTexture(mFlowWarpProgram, "uFrameMinus1", 0, mFrameTextures[f0]);
-        bindUniformTexture(mFlowWarpProgram, "uFrame0", 1, mFrameTextures[f1]);
-        bindUniformTexture(mFlowWarpProgram, "uFrame1", 2, mFrameTextures[f2]);
-        bindUniformTexture(mFlowWarpProgram, "uFrame2", 3, mFrameTextures[f2]);
-        bindUniformTexture(mFlowWarpProgram, "uFlowTex480p", 4, mFlowTexture);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(mFlowWarpProgram, "uFlowInvSize"),
-                1f / FLOW_W, 1f / FLOW_H);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(mFlowWarpProgram, "uAlpha"), phase);
-        drawQuad(GLES20.glGetAttribLocation(mFlowWarpProgram, "aPosition"),
-                GLES20.glGetAttribLocation(mFlowWarpProgram, "aTexCoord"));
+        GLES20.glUseProgram(mFlowWarpProgram);
+        bindFrameTexture(0, mFrameTextures[f0]);
+        bindFrameTexture(1, mFrameTextures[f1]);
+        bindFrameTexture(2, mFrameTextures[f2]);
+        bindFrameTexture(3, mFrameTextures[f2]);
+        bindFrameTexture(4, mFlowTexture);
+        GLES20.glUniform2f(mFlowWarpInvSize, 1f / FLOW_W, 1f / FLOW_H);
+        GLES20.glUniform1f(mFlowWarpAlpha, phase);
+        drawQuad(mFlowWarpPos, mFlowWarpTex);
         unbindFrameTextures(5);
         return mSynthTexture;
     }
@@ -1209,20 +1281,18 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (!ensureDstTarget(dstW, dstH)) return false;
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mDstFbo);
         GLES20.glViewport(0, 0, dstW, dstH);
-        bindUniformTexture(mEasuProgram, "uInputTex", 0, srcTexture);
-        GLES20.glUniform4f(GLES20.glGetUniformLocation(mEasuProgram, "uSrcSize"),
-                1f / srcW, 1f / srcH, srcW, srcH);
-        drawQuad(GLES20.glGetAttribLocation(mEasuProgram, "aPosition"),
-                GLES20.glGetAttribLocation(mEasuProgram, "aTexCoord"));
+        GLES20.glUseProgram(mEasuProgram);
+        bindFrameTexture(0, srcTexture);
+        GLES20.glUniform4f(mEasuSrcSize, 1f / srcW, 1f / srcH, srcW, srcH);
+        drawQuad(mEasuPos, mEasuTex);
         unbindFrameTextures(1);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glViewport(0, 0, width, height);
-        bindUniformTexture(mRcasProgram, "uEasuTex", 0, mDstTexture);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(mRcasProgram, "uInvDstSize"),
-                1f / dstW, 1f / dstH);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(mRcasProgram, "uSharpnessStop"), 0.25f);
-        drawQuad(GLES20.glGetAttribLocation(mRcasProgram, "aPosition"),
-                GLES20.glGetAttribLocation(mRcasProgram, "aTexCoord"));
+        GLES20.glUseProgram(mRcasProgram);
+        bindFrameTexture(0, mDstTexture);
+        GLES20.glUniform2f(mRcasInvDstSize, 1f / dstW, 1f / dstH);
+        GLES20.glUniform1f(mRcasSharpness, 0.25f);
+        drawQuad(mRcasPos, mRcasTex);
         unbindFrameTextures(1);
         mLastPath = "FSR_EASU_RCAS";
         return true;
@@ -1233,21 +1303,44 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                                 int dstW, int dstH) {
         if (!ensureAnimeShaders() || !ensureAnimePipeline()) return false;
         if (!ensureSrcLuma(srcW, srcH)) return false;
-        // 先把 RGB 转成 Rec.709 亮度平面，网络才拿到正确的 LUMA 输入
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSrcLumaFbo);
-        GLES20.glViewport(0, 0, srcW, srcH);
-        bindUniformTexture(mAnimeLumaProgram, "uTexture", 0, srcTexture);
-        drawQuad(GLES20.glGetAttribLocation(mAnimeLumaProgram, "aPosition"),
-                GLES20.glGetAttribLocation(mAnimeLumaProgram, "aTexCoord"));
-        unbindFrameTextures(1);
-        int lumaTex = mAnimePipeline.draw(mSrcLumaTexture, srcW, srcH, dstW, dstH);
-        if (lumaTex == 0) return false;
+        boolean isRawRingHead = mRingHead >= 0 && srcTexture == mFrameTextures[mRingHead];
+        int lumaTex;
+        if (isRawRingHead && mAnimeCachedLumaTex != 0
+                && mAnimeCachedSrcTex == srcTexture
+                && mAnimeCachedSourceFrame == mSourceFrames
+                && mAnimeCachedSrcW == srcW && mAnimeCachedSrcH == srcH) {
+            // MEMC 连续刷新模式下，同一源帧的 alpha==0 重复绘制直接复用已重建的亮度平面。
+            lumaTex = mAnimeCachedLumaTex;
+        } else {
+            // 先把 RGB 转成 Rec.709 亮度平面，网络才拿到正确的 LUMA 输入
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSrcLumaFbo);
+            GLES20.glViewport(0, 0, srcW, srcH);
+            GLES20.glUseProgram(mAnimeLumaProgram);
+            bindFrameTexture(0, srcTexture);
+            drawQuad(mAnimeLumaPos, mAnimeLumaTex);
+            unbindFrameTextures(1);
+            lumaTex = mAnimePipeline.draw(mSrcLumaTexture, srcW, srcH, dstW, dstH);
+            if (lumaTex == 0) {
+                mAnimeCachedLumaTex = 0;
+                return false;
+            }
+            if (isRawRingHead) {
+                mAnimeCachedSrcTex = srcTexture;
+                mAnimeCachedSrcW = srcW;
+                mAnimeCachedSrcH = srcH;
+                mAnimeCachedSourceFrame = mSourceFrames;
+                mAnimeCachedLumaTex = lumaTex;
+            } else {
+                // MEMC 合成帧覆写了 mAnimePipeline 的最终纹理，缓存失效。
+                mAnimeCachedLumaTex = 0;
+            }
+        }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glViewport(0, 0, width, height);
-        bindUniformTexture(mAnimeCompositeProgram, "uLumaTex", 0, lumaTex);
-        bindUniformTexture(mAnimeCompositeProgram, "uSrcTex", 1, srcTexture);
-        drawQuad(GLES20.glGetAttribLocation(mAnimeCompositeProgram, "aPosition"),
-                GLES20.glGetAttribLocation(mAnimeCompositeProgram, "aTexCoord"));
+        GLES20.glUseProgram(mAnimeCompositeProgram);
+        bindFrameTexture(0, lumaTex);
+        bindFrameTexture(1, srcTexture);
+        drawQuad(mAnimeCompPos, mAnimeCompTex);
         unbindFrameTextures(2);
         return true;
     }
@@ -1353,12 +1446,17 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (elapsed<2_000_000_000L) return;
         float seconds=elapsed/1_000_000_000f;
         long sourceArrivals = mSourceFrameArrivals.get();
+        long missedArrivals = mMissedFrameArrivals.get();
         mSourceFps=(sourceArrivals-mStatsSource)/seconds;
         mOutputFps=(mOutputFrames-mStatsOutput)/seconds;
-        Log.i(TAG,"frame_stats seconds="+seconds+" sourceFps="+mSourceFps
-                +" outputFps="+mOutputFps+" blended="+(mMixedOutputs-mStatsMixed)
-                +" intervalNs="+mTiming.frameIntervalNs()+" active="+mPlaybackActive);
+        float drawAvgMs = mStatsDrawCount > 0 ? (mStatsDrawTotalNs / (float) mStatsDrawCount) / 1_000_000f : 0f;
+        float drawMaxMs = mStatsDrawMaxNs / 1_000_000f;
+        Log.i(TAG, String.format(java.util.Locale.US,
+                "frame_stats seconds=%.2f sourceFps=%.1f outputFps=%.1f blended=%d missed=%d drawAvgMs=%.2f drawMaxMs=%.2f path=%s intervalNs=%d active=%b",
+                seconds, mSourceFps, mOutputFps, (mMixedOutputs - mStatsMixed), (missedArrivals - mStatsMissed),
+                drawAvgMs, drawMaxMs, mLastPath, mTiming.frameIntervalNs(), mPlaybackActive));
         mStatsStartNs=now; mStatsSource=sourceArrivals; mStatsOutput=mOutputFrames; mStatsMixed=mMixedOutputs;
+        mStatsMissed=missedArrivals; mStatsDrawTotalNs=0; mStatsDrawMaxNs=0; mStatsDrawCount=0;
     }
     public float getSourceFrameRate() { return mSourceFps; }
     public float getOutputFrameRate() { return mOutputFps; }
@@ -1385,6 +1483,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mSrcLumaTexture != 0) { int[] t = {mSrcLumaTexture}; GLES20.glDeleteTextures(1, t, 0); mSrcLumaTexture = 0; }
         mSrcLumaW = mSrcLumaH = 0;
         if (mAnimePipeline != null) { mAnimePipeline.release(); mAnimePipeline = null; }
+        mAnimeCachedLumaTex = 0; mAnimeCachedSrcTex = 0; mAnimeCachedSourceFrame = -1L;
         mAnimeTried = false;
         mRingHead = -1; mValidFrames = 0;
         mFboWidth = mFboHeight = 0; mHasPrevious = false; mFboHasFrame = false;
@@ -1443,6 +1542,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mSrcLumaTexture != 0) { int[] t = {mSrcLumaTexture}; GLES20.glDeleteTextures(1, t, 0); mSrcLumaTexture = 0; }
         mSrcLumaW = mSrcLumaH = 0;
         if (mAnimePipeline != null) { mAnimePipeline.release(); mAnimePipeline = null; }
+        mAnimeCachedLumaTex = 0; mAnimeCachedSrcTex = 0; mAnimeCachedSourceFrame = -1L;
         mAnimeTried = false;
         mAnimeShadersAttempted = false;
         mDocPipelineOk = false;
@@ -1474,6 +1574,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mDocPipelineOk = mDocShadersAttempted = false;
         mAnimeShadersAttempted = mAnimeTried = false;
         mAnimePipeline = null;
+        mAnimeCachedLumaTex = 0; mAnimeCachedSrcTex = 0; mAnimeCachedSourceFrame = -1L;
         mTiming.reset();
     }
     private static FloatBuffer buffer(float... values) {

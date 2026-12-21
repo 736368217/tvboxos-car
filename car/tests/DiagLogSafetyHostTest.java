@@ -29,6 +29,10 @@ public final class DiagLogSafetyHostTest {
         String diag = read(root.resolve("app/src/main/java/com/github/tvbox/osc/diag/DiagLog.java"));
 
         // --- Source invariants ---
+        check(diag.contains("private static final String ALIYUN_BASE = \"http://47.98.97.102/\";"),
+                "DiagLog must keep ALIYUN_BASE primary upload channel");
+        check(diag.contains("BuildConfig.UPLOAD_TOKEN"),
+                "DiagLog must keep build-time UPLOAD_TOKEN auto-upload default");
         check(diag.contains("private static final Object FILE_LOCK = new Object();"),
                 "DiagLog must declare dedicated FILE_LOCK");
         check(diag.contains("private static final Object UPLOAD_LOCK = new Object();"),

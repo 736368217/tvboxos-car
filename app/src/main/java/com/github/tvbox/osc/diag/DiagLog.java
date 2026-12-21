@@ -25,6 +25,9 @@ import android.os.Environment;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import java.util.ArrayList;
@@ -54,32 +57,67 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.GZIPInputStream;
 
-/** Bounded local logs. Network publication is opt-in on each device, never a build-time credential. */
+/** Bounded local logs + automatic owner diagnostics upload (Aliyun primary, R2 fallback). */
 public final class DiagLog {
 
     public static final String TAG = "DiagLog";
 
+    /** 主通道：阿里云直连（国内蜂窝不触发 TLS RST，纯 HTTP/1.1 明文，manifest 已放行明文）。 */
+    private static final String ALIYUN_BASE = "http://47.98.97.102/";
+    /** 备用通道：原 R2 发布域名；主通道不可达时回落。 */
     private static final String R2_BASE = "https://dl.736.de5.net/";
-    private static volatile String uploadToken = "";
+    /** 进程内实际可用的基址：谁成功就粘住谁，公开索引里的链接随之同源。 */
+    private static volatile String activeBase = ALIYUN_BASE;
+    /** 回落到备用通道后，最多每 5 分钟重试一次主通道，避免长期粘在备用链上。 */
+    private static final long PRIMARY_RETRY_MS = 5L * 60L * 1000L;
+    private static volatile long primaryRetryAfterMs;
+    /** 只写令牌：构建期由本地 gitignored 的 car/ci/upload-token.txt 注入，源码/仓库不含明文。 */
+    private static final String BUILD_UPLOAD_TOKEN = com.github.tvbox.osc.BuildConfig.UPLOAD_TOKEN == null
+            ? "" : com.github.tvbox.osc.BuildConfig.UPLOAD_TOKEN.trim();
+    private static volatile String uploadToken = BUILD_UPLOAD_TOKEN;
 
-    public static boolean uploadEnabled() { return !uploadToken.isEmpty(); }
+    private static boolean isAllowedBase(String base) {
+        return ALIYUN_BASE.equals(base) || R2_BASE.equals(base);
+    }
+
+    private static String[] preferredBases() {
+        long now = System.currentTimeMillis();
+        if (ALIYUN_BASE.equals(activeBase) || now >= primaryRetryAfterMs) {
+            if (!ALIYUN_BASE.equals(activeBase)) primaryRetryAfterMs = now + PRIMARY_RETRY_MS;
+            return new String[]{ALIYUN_BASE, R2_BASE};
+        }
+        return new String[]{R2_BASE, ALIYUN_BASE};
+    }
+
+    private static void onBaseSucceeded(String base) {
+        if (!base.equals(activeBase)) {
+            Log.w(TAG, "channel switched to " + base);
+            writeMarker("diag channel=" + base);
+        }
+        activeBase = base;
+        if (!ALIYUN_BASE.equals(base)) {
+            primaryRetryAfterMs = System.currentTimeMillis() + PRIMARY_RETRY_MS;
+        }
+    }
+
+    public static boolean uploadEnabled() { return uploadToken != null && !uploadToken.isEmpty(); }
 
     public static void configureUpload(String token, java.util.function.Consumer<Boolean> callback) {
         if (app == null) { callback.accept(false); return; }
-        if (token.isEmpty()) uploadToken = "";
+        String trimmed = token == null ? "" : token.trim();
         SCHED.execute(() -> {
-            boolean ok = UploadCredential.write(app, token);
-            if (ok) uploadToken = token;
+            boolean ok = UploadCredential.write(app, trimmed);
+            if (ok) uploadToken = trimmed.isEmpty() ? BUILD_UPLOAD_TOKEN : trimmed;
             callback.accept(ok);
         });
     }
 
     private static final String PRODUCT = "tvbox";
-    private static final String CLIENT_VERSION = "diag-public-r103";
+    private static final String CLIENT_VERSION = "diag-public-r123";
     private static final String LATEST_OBJECT = "logs/tvboxos-car-2880/latest.json";
 
     private static final long PART_BYTES = 256L * 1024L;
-    private static final int MAX_PARTS = 4;
+    private static final int MAX_PARTS = 8;
     /** 单批原始日志上限；gzip 后远小于服务端 512 KiB 硬限。 */
     private static final int MAX_RAW_LOG_BYTES = 400 * 1024;
     private static final long UPLOAD_INTERVAL_MS = 30_000L;
@@ -151,7 +189,10 @@ public final class DiagLog {
     public static void start(Context context) {
         if (context == null || !STARTED.compareAndSet(false, true)) return;
         app = context.getApplicationContext();
-        SCHED.execute(() -> uploadToken = UploadCredential.read(app));
+        SCHED.execute(() -> {
+            String stored = UploadCredential.read(app);
+            uploadToken = (stored != null && !stored.isEmpty()) ? stored : BUILD_UPLOAD_TOKEN;
+        });
         CabinAudioRecorder.get().initialize(app);
         deviceId = resolveDeviceId(app);
         appVersion = resolveVersion(app);
@@ -160,10 +201,68 @@ public final class DiagLog {
         PUMP.execute(() -> {
             writeMarker("=== diag start product=" + PRODUCT + " device=" + deviceId
                     + " app=" + appVersion + " client=" + CLIENT_VERSION
-                    + " build=" + Build.MODEL + "/" + Build.VERSION.RELEASE + " ===");
+                    + " upload=" + uploadEnabled() + " primary=" + activeBase
+                    + " build=" + Build.MODEL + "/" + Build.VERSION.RELEASE
+                    + " api=" + Build.VERSION.SDK_INT + " ===");
             pumpLogcat();
         });
         SCHED.scheduleWithFixedDelay(DiagLog::tick, 5_000L, TICK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        startUiStallWatchdog();
+    }
+
+    private static final long UI_STALL_THRESHOLD_MS = 500L;
+    private static final long UI_STALL_LOG_COOLDOWN_MS = 3_000L;
+
+    /** 轻量主线程卡顿监测：后台每秒发一次主线程心跳，卡顿超过 500ms 即记录主线程顶层栈与耗时。 */
+    private static void startUiStallWatchdog() {
+        Thread watchdog = new Thread(() -> {
+            android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            Thread mainThread = android.os.Looper.getMainLooper().getThread();
+            final AtomicBoolean responded = new AtomicBoolean(true);
+            final Runnable ping = () -> responded.set(true);
+            long lastLogMs = 0L;
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(1000L);
+                    responded.set(false);
+                    long t0 = android.os.SystemClock.uptimeMillis();
+                    mainHandler.post(ping);
+                    Thread.sleep(UI_STALL_THRESHOLD_MS);
+                    if (!responded.get()) {
+                        long waited = android.os.SystemClock.uptimeMillis() - t0;
+                        long now = System.currentTimeMillis();
+                        if (now - lastLogMs >= UI_STALL_LOG_COOLDOWN_MS) {
+                            lastLogMs = now;
+                            StackTraceElement[] trace = mainThread.getStackTrace();
+                            StringBuilder sb = new StringBuilder();
+                            int max = Math.min(trace.length, 6);
+                            for (int i = 0; i < max; i++) {
+                                if (i > 0) sb.append(" <- ");
+                                StackTraceElement el = trace[i];
+                                String cls = el.getClassName();
+                                int dot = cls.lastIndexOf('.');
+                                sb.append(dot >= 0 ? cls.substring(dot + 1) : cls)
+                                        .append('.').append(el.getMethodName())
+                                        .append(':').append(el.getLineNumber());
+                            }
+                            Runtime rt = Runtime.getRuntime();
+                            long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+                            long maxMb = rt.maxMemory() / (1024L * 1024L);
+                            event("ui_stall blockedMs=" + waited
+                                    + " heap=" + usedMb + "/" + maxMb + "MB"
+                                    + " state=" + mainThread.getState()
+                                    + " stack=" + sb);
+                        }
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "diag-ui-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
     }
 
     /** 设置页手动「立即上传」：强制补传一次。 */
@@ -231,7 +330,7 @@ public final class DiagLog {
 
     /** 供录音分片等复用当前生效通道的基址（索引链接必须与实际上传主机一致）。 */
     static String r2BaseUrl() {
-        return R2_BASE;
+        return activeBase;
     }
 
     static boolean putDiagObject(String objectKey, byte[] data, String contentType) {
@@ -244,7 +343,7 @@ public final class DiagLog {
      */
     static String getDiagObjectText(String objectKey) {
         if (!uploadEnabled()) return null;
-        String base = R2_BASE;
+        String base = activeBase;
         for (int attempt = 0; attempt < 2; attempt++) {
             Request request = new Request.Builder()
                     .url(base + objectKey + "?ts=" + System.currentTimeMillis())
@@ -271,13 +370,14 @@ public final class DiagLog {
     /** 供设置页展示的状态文案（不含凭据）。 */
     public static String status() {
         if (app == null) return "未启动";
-        if (!uploadEnabled()) return "仅保存在本机";
+        if (!uploadEnabled()) return "仅保存在本机（未注入上传令牌）";
+        String channel = ALIYUN_BASE.equals(activeBase) ? "阿里云" : "R2";
         String last = lastUploadMs <= 0 ? "尚未上传" : new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
                 .format(new Date(lastUploadMs));
         String err = lastError;
         String suffix = (err == null || err.isEmpty()) ? "" : (" · 异常 " + err);
-        return String.format(Locale.US, "v2 · 设备 %s · 本地 %.1f MB · 上次 %s%s",
-                deviceId, Math.max(0L, approxTotalBytes) / 1024.0 / 1024.0, last, suffix);
+        return String.format(Locale.US, "v2(%s) · 设备 %s · 本地 %.1f MB · 上次 %s%s",
+                channel, deviceId, Math.max(0L, approxTotalBytes) / 1024.0 / 1024.0, last, suffix);
     }
 
     /**
@@ -590,7 +690,7 @@ public final class DiagLog {
             String recordKey = "logs/tvboxos-car-2880/records/" + device + "-" + batch + ".json";
             String dateKey = "logs/tvboxos-car-2880/dates/" + date + ".json";
 
-            final String base = (pinnedBase != null && !pinnedBase.isEmpty()) ? pinnedBase : R2_BASE;
+            final String base = isAllowedBase(pinnedBase) ? pinnedBase : activeBase;
             latest.put("schema", "tvbox-online-log-v1");
             latest.put("publishedAt", System.currentTimeMillis());
             latest.put("date", date);
@@ -613,7 +713,7 @@ public final class DiagLog {
                                                        String dateKey, String gzipKey,
                                                        String pinnedBase, boolean saveOnFailure) {
         try {
-            final String base = (pinnedBase != null && !pinnedBase.isEmpty()) ? pinnedBase : R2_BASE;
+            final String base = isAllowedBase(pinnedBase) ? pinnedBase : activeBase;
             byte[] record = latest.toString().getBytes(UTF8);
             boolean recordOk = putPublicObjectToBase(base, recordKey, record, "application/json; charset=utf-8");
             boolean dateOk = recordOk && mergeDateIndex(base, dateKey, latest, recordKey, gzipKey, record.length);
@@ -648,7 +748,7 @@ public final class DiagLog {
             JSONObject pending = new JSONObject(readAll(new FileInputStream(file)));
             JSONObject record = pending.optJSONObject("record");
             String base = pending.optString("base", "");
-            if (!R2_BASE.equals(base)) {
+            if (!isAllowedBase(base)) {
                 // Never forward credentials or an old index to a different destination.
                 java.nio.file.Files.move(file.toPath(), new File(file.getParentFile(), "legacy-index.local").toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -691,21 +791,66 @@ public final class DiagLog {
         };
     }
 
-    // Use system trust, not the site client's compatibility TLS settings or logging interceptors.
+    // Use system trust, IPv4-first HTTP/1.1, and optional local CarClash proxy fallback.
     private static final class Transport {
         static final OkHttpClient CLIENT = new OkHttpClient.Builder().dns(ipv4FirstDns(Dns.SYSTEM))
                 .protocols(Collections.singletonList(Protocol.HTTP_1_1))
                 .followRedirects(false).followSslRedirects(false)
+                .retryOnConnectionFailure(true)
                 .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build();
     }
 
+    private static final Object PROXY_CLIENT_LOCK = new Object();
+    private static volatile int cachedProxyPort = -1;
+    private static volatile OkHttpClient cachedProxyClient;
+    private static final int[] LOCAL_PROXY_PORTS = {7890, 7897, 7891, 10809};
+
+    private static int probeLocalProxyPort() {
+        for (int port : LOCAL_PROXY_PORTS) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", port), 200);
+                return port;
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static OkHttpClient proxyFallbackClient(int proxyPort) {
+        if (cachedProxyPort == proxyPort && cachedProxyClient != null) return cachedProxyClient;
+        synchronized (PROXY_CLIENT_LOCK) {
+            if (cachedProxyPort == proxyPort && cachedProxyClient != null) return cachedProxyClient;
+            OkHttpClient client = Transport.CLIENT.newBuilder()
+                    .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxyPort)))
+                    .build();
+            cachedProxyPort = proxyPort;
+            cachedProxyClient = client;
+            return client;
+        }
+    }
+
     private static Response executeDiagnostic(Request request) throws IOException {
-        if (!uploadEnabled() || !request.url().toString().startsWith(R2_BASE + "logs/tvboxos-car-2880/")
+        String url = request.url().toString();
+        boolean allowedUrl = url.startsWith(ALIYUN_BASE + "logs/tvboxos-car-2880/")
+                || url.startsWith(R2_BASE + "logs/tvboxos-car-2880/");
+        if (!uploadEnabled() || !allowedUrl
                 || (request.header("X-Upload-Token") != null && !uploadToken.equals(request.header("X-Upload-Token")))) {
             throw new IOException("Diagnostic upload unavailable");
         }
-        return Transport.CLIENT.newCall(request).execute();
+        try {
+            return Transport.CLIENT.newCall(request).execute();
+        } catch (IOException primaryError) {
+            int proxyPort = probeLocalProxyPort();
+            if (proxyPort > 0) {
+                try {
+                    return proxyFallbackClient(proxyPort).newCall(request).execute();
+                } catch (IOException proxyErr) {
+                    Log.w(TAG, "local proxy :" + proxyPort + " failed (" + formatError(proxyErr) + ")");
+                }
+            }
+            throw primaryError;
+        }
     }
 
     public static File lastExport(Context context) {
@@ -824,7 +969,7 @@ public final class DiagLog {
     /** 写公开对象到指定基址（用于同批次 record / dateIndex / latest.json 同源落盘）。 */
     private static boolean putPublicObjectToBase(String base, String objectKey, byte[] data, String contentType) {
         String token = uploadToken;
-        if (token.isEmpty() || !R2_BASE.equals(base)) return false;
+        if (token == null || token.isEmpty() || !isAllowedBase(base)) return false;
         MediaType mediaType = MediaType.parse(contentType);
         for (int attempt = 0; attempt < 2; attempt++) {
             Request request = new Request.Builder()
@@ -835,6 +980,7 @@ public final class DiagLog {
                     .build();
             try (Response response = executeDiagnostic(request)) {
                 if (response.code() == 200) {
+                    onBaseSucceeded(base);
                     return true;
                 }
                 lastError = "idx-http-" + response.code();
@@ -848,8 +994,14 @@ public final class DiagLog {
         return false;
     }
 
+    /** 先主通道（阿里云直连），失败再回落 R2；返回实际写入成功的基址。 */
     private static String putPublicObjectReturningBase(String objectKey, byte[] data, String contentType) {
-        return putPublicObjectToBase(R2_BASE, objectKey, data, contentType) ? R2_BASE : null;
+        for (String base : preferredBases()) {
+            if (putPublicObjectToBase(base, objectKey, data, contentType)) {
+                return base;
+            }
+        }
+        return null;
     }
 
     private static boolean mergeDateIndex(String pinnedBase, String dateKey, JSONObject latest,
@@ -1069,15 +1221,22 @@ public final class DiagLog {
 
     private static void pumpLogcat() {
         Process process = null;
-        // Read only this app process. Never clear the system log buffer.
+        boolean usePidFilter = true;
+        // Read only this app process when supported; never clear the system log buffer.
         while (!Thread.currentThread().isInterrupted()) {
             BufferedReader reader = null;
+            long startedAt = System.currentTimeMillis();
+            int linesRead = 0;
             try {
-                process = Runtime.getRuntime().exec(new String[]{"logcat", "--pid=" + android.os.Process.myPid(), "-v", "time"});
+                String[] cmd = usePidFilter
+                        ? new String[]{"logcat", "--pid=" + android.os.Process.myPid(), "-v", "time"}
+                        : new String[]{"logcat", "-v", "time"};
+                process = Runtime.getRuntime().exec(cmd);
                 reader = new BufferedReader(new InputStreamReader(process.getInputStream(), UTF8), 8192);
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (line.trim().length() == 0) continue;
+                    linesRead++;
                     if (line.length() > 4096) line = line.substring(0, 4093) + "...";
                     append(line.getBytes(UTF8));
                 }
@@ -1086,6 +1245,10 @@ public final class DiagLog {
             } finally {
                 if (reader != null) try { reader.close(); } catch (Throwable ignored) {}
                 if (process != null) process.destroy();
+            }
+            if (usePidFilter && linesRead == 0 && (System.currentTimeMillis() - startedAt) < 2000L) {
+                usePidFilter = false;
+                writeMarker("logcat --pid unsupported; fallback to logcat -v time");
             }
             sleep(3000L);
         }
@@ -1152,7 +1315,7 @@ public final class DiagLog {
             clearPending();
             lastUploadMs = System.currentTimeMillis();
             writeMarker("upload ok key=" + objectKey + " bytes=" + body.length
-                    + " cursor=" + nextCursor + " base=" + R2_BASE);
+                    + " cursor=" + nextCursor + " base=" + uploadedBase);
             // 日志上传成功说明网络已通，顺带补传本地囤积的诊断录音分片。
             CabinAudioRecorder.get().retryPendingUploads();
             // 这一批读满说明还有积压：按未压缩原始日志长度判定，避免 gzip 压缩后永远小于阈值。

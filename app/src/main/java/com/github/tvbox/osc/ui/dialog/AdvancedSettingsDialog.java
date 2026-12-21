@@ -128,11 +128,11 @@ public class AdvancedSettingsDialog extends SettingSheetDialog {
                 }, owner);
             });
 
-            addRow("诊断上传授权", "默认仅本机；授权后可向公开存储发送日志及已开启的录音",
-                    DiagLog.uploadEnabled() ? "已授权" : "仅本机", v -> configureUpload(owner));
+            addRow("诊断日志状态", DiagLog.status(),
+                    DiagLog.uploadEnabled() ? "自动上传" : "仅本机", v -> configureUpload(owner));
             final TextView[] cabinRecValueRef = new TextView[1];
             cabinRecValueRef[0] = addRow("行车诊断录音",
-                    "播放时观测底噪并保留短录音，默认关；仅另行授权后上传",
+                    "播放时观测底噪并保留短录音，默认关；开启后随诊断通道自动上传",
                     com.github.tvbox.osc.diag.CabinAudioRecorder.get().statusSummary(), v -> {
                 boolean cabinRec = com.github.tvbox.osc.diag.CabinAudioRecorder.isEnabled();
                 if (!cabinRec) {

@@ -869,15 +869,21 @@ public class SourceViewModel extends ViewModel {
                     });
 
                     String json = null;
+                    long t0 = android.os.SystemClock.elapsedRealtime();
                     try {
                         json = future.get(fallback ? 6 : 30, TimeUnit.SECONDS);
-//                        LOG.i("echo--getDetail--result:" + json);
+                        long ms = android.os.SystemClock.elapsedRealtime() - t0;
+                        LOG.i("echo--getDetail done source=" + sourceBean.getKey() + " id=" + id
+                                + " fallback=" + fallback + " ms=" + ms
+                                + " len=" + (json == null ? -1 : json.length()));
                     } catch (TimeoutException e) {
-                        LOG.i("echo--getDetail--timeout");
+                        LOG.i("echo--getDetail--timeout source=" + sourceBean.getKey() + " id=" + id
+                                + " fallback=" + fallback + " ms=" + (android.os.SystemClock.elapsedRealtime() - t0));
                         future.cancel(true);
                     } catch (Exception e) {
                         future.cancel(true);
-                        LOG.i("echo--getDetail--error: " + e.getMessage());
+                        LOG.i("echo--getDetail--error source=" + sourceBean.getKey() + " id=" + id
+                                + " err=" + e.getClass().getSimpleName() + ":" + e.getMessage());
                     } finally {
                         json(detailResult, json, sourceBean.getKey());
                     }
@@ -1205,9 +1211,12 @@ public class SourceViewModel extends ViewModel {
                         }
                     });
 
+                    long t0 = android.os.SystemClock.elapsedRealtime();
                     try {
                         String json = future.get(sourceBean.getPlayTimeoutSeconds(), TimeUnit.SECONDS);
-                        LOG.i("echo--getPlay--result:" + json);
+                        long ms = android.os.SystemClock.elapsedRealtime() - t0;
+                        LOG.i("echo--getPlay--result source=" + sourceBean.getKey() + " flag=" + playFlag
+                                + " ms=" + ms + " result=" + json);
                         // 处理返回的 JSON
                         if (!TextUtils.isEmpty(json)) {
                             JSONObject result = normalizePlayerResult(new JSONObject(json));

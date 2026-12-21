@@ -78,6 +78,11 @@ public class ExoPlayer extends ExoMediaPlayer {
         com.google.android.exoplayer2.MediaItem.LocalConfiguration local = mMediaSource.getMediaItem().localConfiguration;
         return local != null && local.tag instanceof HlsReadProgress ? (HlsReadProgress) local.tag : null;
     }
+
+    public long getHlsDeliveredBytes() {
+        HlsReadProgress reads = hlsReadProgress();
+        return reads == null ? -1L : reads.bytes();
+    }
     private final Runnable bufferingTimeout = new Runnable() {
         @Override
         public void run() {
@@ -359,7 +364,84 @@ public class ExoPlayer extends ExoMediaPlayer {
                 }
             }
         });
+        mInternalPlayer.addAnalyticsListener(new com.google.android.exoplayer2.analytics.AnalyticsListener() {
+            private long lastOffsetWarnMs = 0L;
+
+            @Override
+            public void onVideoDecoderInitialized(EventTime eventTime, String decoderName, long initializedTimestampMs, long initializationDurationMs) {
+                LOG.i("echo-exo-diag video_decoder=" + decoderName + " initMs=" + initializationDurationMs);
+            }
+
+            @Override
+            public void onAudioDecoderInitialized(EventTime eventTime, String decoderName, long initializedTimestampMs, long initializationDurationMs) {
+                LOG.i("echo-exo-diag audio_decoder=" + decoderName + " initMs=" + initializationDurationMs);
+            }
+
+            @Override
+            public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames, long elapsedMs) {
+                if (droppedFrames <= 0) return;
+                Runtime rt = Runtime.getRuntime();
+                long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+                LOG.i("echo-exo-diag video_dropped count=" + droppedFrames + " elapsedMs=" + elapsedMs
+                        + " pos=" + eventTime.currentPlaybackPositionMs
+                        + " speed=" + (mInternalPlayer == null ? 1f : mInternalPlayer.getPlaybackParameters().speed)
+                        + " heapMB=" + usedMb);
+            }
+
+            @Override
+            public void onVideoFrameProcessingOffset(EventTime eventTime, long totalProcessingOffsetUs, int frameCount) {
+                if (frameCount <= 0) return;
+                long avgMs = (totalProcessingOffsetUs / frameCount) / 1000L;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (Math.abs(avgMs) >= 120L && now - lastOffsetWarnMs >= 5000L) {
+                    lastOffsetWarnMs = now;
+                    LOG.i("echo-exo-diag av_offset_ms=" + avgMs + " frames=" + frameCount
+                            + " pos=" + eventTime.currentPlaybackPositionMs);
+                }
+            }
+
+            @Override
+            public void onAudioUnderrun(EventTime eventTime, int bufferSize, long bufferSizeMs, long elapsedSinceLastFeedMs) {
+                LOG.i("echo-exo-diag audio_underrun bufBytes=" + bufferSize + " bufMs=" + bufferSizeMs
+                        + " gapMs=" + elapsedSinceLastFeedMs + " pos=" + eventTime.currentPlaybackPositionMs);
+            }
+
+            @Override
+            public void onLoadError(EventTime eventTime,
+                                    com.google.android.exoplayer2.source.LoadEventInfo loadEventInfo,
+                                    com.google.android.exoplayer2.source.MediaLoadData mediaLoadData,
+                                    IOException error, boolean wasCanceled) {
+                String uri = loadEventInfo != null && loadEventInfo.uri != null ? loadEventInfo.uri.toString() : "";
+                LOG.i("echo-exo-diag load_error type=" + (mediaLoadData != null ? mediaLoadData.dataType : -1)
+                        + " canceled=" + wasCanceled + " err=" + formatCauseChain(error)
+                        + " uri=" + uri);
+            }
+
+            @Override
+            public void onPlayerError(EventTime eventTime, PlaybackException error) {
+                LOG.i("echo-exo-diag player_error code=" + error.getErrorCodeName()
+                        + " pos=" + eventTime.currentPlaybackPositionMs
+                        + " chain=" + formatCauseChain(error));
+            }
+        });
         LOG.i("echo-exo-cues-listener-ready");
+    }
+
+    private static String formatCauseChain(Throwable error) {
+        if (error == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        Throwable cur = error;
+        for (int depth = 0; cur != null && depth < 4; depth++, cur = cur.getCause()) {
+            if (depth > 0) sb.append(" -> ");
+            sb.append(cur.getClass().getSimpleName());
+            String msg = cur.getMessage();
+            if (msg != null && !msg.isEmpty()) {
+                msg = msg.replace('\n', ' ').replace('\r', ' ');
+                if (msg.length() > 80) msg = msg.substring(0, 80) + "...";
+                sb.append('(').append(msg).append(')');
+            }
+        }
+        return sb.toString();
     }
 
     @Override

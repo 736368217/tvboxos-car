@@ -29,8 +29,9 @@ public final class MpvHookPipeline {
     private static final String TAG = "MpvHook";
     private static final int MAX_TARGETS = 8;
 
-    private final List<MpvHookShaderCompiler.PassSpec> passes;
+    private final List<CompiledPass> passes;
     private final Map<String, Target> targets = new LinkedHashMap<>();
+    private final Target finalTarget = new Target();
     private int finalFbo, finalTexture, finalW, finalH;
     private boolean released;
     private boolean loggedVram;
@@ -41,7 +42,37 @@ public final class MpvHookPipeline {
         int fbo, texture, width, height;
     }
 
-    private MpvHookPipeline(List<MpvHookShaderCompiler.PassSpec> passes) {
+    private static final class CompiledBind {
+        final String name;
+        final boolean isSource;
+        final int texLoc;
+        final int ptLoc;
+        final int sizeLoc;
+
+        CompiledBind(String name, boolean isSource, int texLoc, int ptLoc, int sizeLoc) {
+            this.name = name;
+            this.isSource = isSource;
+            this.texLoc = texLoc;
+            this.ptLoc = ptLoc;
+            this.sizeLoc = sizeLoc;
+        }
+    }
+
+    private static final class CompiledPass {
+        final MpvHookShaderCompiler.PassSpec spec;
+        final int posLoc;
+        final int texCoordLoc;
+        final CompiledBind[] binds;
+
+        CompiledPass(MpvHookShaderCompiler.PassSpec spec, int posLoc, int texCoordLoc, CompiledBind[] binds) {
+            this.spec = spec;
+            this.posLoc = posLoc;
+            this.texCoordLoc = texCoordLoc;
+            this.binds = binds;
+        }
+    }
+
+    private MpvHookPipeline(List<CompiledPass> passes) {
         this.passes = passes;
         this.positions = buffer(-1, -1, 1, -1, -1, 1, 1, 1);
         this.coordinates = buffer(0, 0, 1, 0, 0, 1, 1, 1);
@@ -60,7 +91,7 @@ public final class MpvHookPipeline {
             return null;
         }
         List<MpvHookShaderCompiler.PassSpec> parsed = MpvHookShaderCompiler.parse(sb.toString());
-        int compiled = 0;
+        List<CompiledPass> compiledPasses = new ArrayList<>(parsed.size());
         for (MpvHookShaderCompiler.PassSpec spec : parsed) {
             spec.program = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX, spec.fragmentShaderSource);
             if (spec.program == 0) {
@@ -70,10 +101,23 @@ public final class MpvHookPipeline {
                 }
                 return null;
             }
-            compiled++;
+            int posLoc = GLES20.glGetAttribLocation(spec.program, "aPosition");
+            int texCoordLoc = GLES20.glGetAttribLocation(spec.program, "aTexCoord");
+            CompiledBind[] binds = new CompiledBind[spec.binds.size()];
+            for (int b = 0; b < spec.binds.size(); b++) {
+                String bind = spec.binds.get(b);
+                String safe = bind.replaceAll("[^A-Za-z0-9_]", "_");
+                binds[b] = new CompiledBind(
+                        bind,
+                        isSourceBind(bind),
+                        GLES20.glGetUniformLocation(spec.program, "uTex_" + safe),
+                        GLES20.glGetUniformLocation(spec.program, "uPt_" + safe),
+                        GLES20.glGetUniformLocation(spec.program, "uSize_" + safe));
+            }
+            compiledPasses.add(new CompiledPass(spec, posLoc, texCoordLoc, binds));
         }
-        Log.i(TAG, "model ready " + assetName + " passes=" + compiled);
-        return compiled == 0 ? null : new MpvHookPipeline(parsed);
+        Log.i(TAG, "model ready " + assetName + " passes=" + compiledPasses.size());
+        return compiledPasses.isEmpty() ? null : new MpvHookPipeline(compiledPasses);
     }
 
     public int passCount() {
@@ -87,42 +131,36 @@ public final class MpvHookPipeline {
     public int draw(int srcTexture, int srcW, int srcH, int outW, int outH) {
         if (released || srcW <= 0 || srcH <= 0 || outW <= 0 || outH <= 0) return 0;
         if (!ensureFinal(outW, outH)) return 0;
+        finalTarget.fbo = finalFbo;
+        finalTarget.texture = finalTexture;
+        finalTarget.width = outW;
+        finalTarget.height = outH;
         for (int i = 0; i < passes.size(); i++) {
-            MpvHookShaderCompiler.PassSpec spec = passes.get(i);
+            CompiledPass compiled = passes.get(i);
+            MpvHookShaderCompiler.PassSpec spec = compiled.spec;
             boolean last = i == passes.size() - 1;
             int dstW = Math.min(outW, srcW * spec.scaleX);
             int dstH = Math.min(outH, srcH * spec.scaleY);
-            Target dst;
-            if (last) {
-                dst = new Target();
-                dst.fbo = finalFbo;
-                dst.texture = finalTexture;
-                dst.width = outW;
-                dst.height = outH;
-            } else {
-                dst = ensureTarget(spec.save, dstW, dstH);
-                if (dst == null) return 0;
-            }
+            Target dst = last ? finalTarget : ensureTarget(spec.save, dstW, dstH);
+            if (dst == null) return 0;
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dst.fbo);
             GLES20.glViewport(0, 0, dst.width, dst.height);
             GLES20.glUseProgram(spec.program);
-            int unit = 0;
-            for (String bind : spec.binds) {
-                Target src = isSourceBind(bind) ? null : targets.get(bind);
+            CompiledBind[] binds = compiled.binds;
+            for (int unit = 0; unit < binds.length; unit++) {
+                CompiledBind bind = binds[unit];
+                Target src = bind.isSource ? null : targets.get(bind.name);
                 int texture = src == null ? srcTexture : src.texture;
                 int w = src == null ? srcW : src.width;
                 int h = src == null ? srcH : src.height;
-                String safe = bind.replaceAll("[^A-Za-z0-9_]", "_");
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
-                GLES20.glUniform1i(GLES20.glGetUniformLocation(spec.program, "uTex_" + safe), unit);
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(spec.program, "uPt_" + safe),
-                        1f / w, 1f / h);
-                GLES20.glUniform2f(GLES20.glGetUniformLocation(spec.program, "uSize_" + safe), w, h);
-                unit++;
+                if (bind.texLoc >= 0) GLES20.glUniform1i(bind.texLoc, unit);
+                if (bind.ptLoc >= 0) GLES20.glUniform2f(bind.ptLoc, 1f / w, 1f / h);
+                if (bind.sizeLoc >= 0) GLES20.glUniform2f(bind.sizeLoc, w, h);
             }
-            drawQuad(spec.program);
-            for (int u = 0; u < unit; u++) {
+            drawQuad(compiled.posLoc, compiled.texCoordLoc);
+            for (int u = 0; u < binds.length; u++) {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + u);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
             }
@@ -139,7 +177,7 @@ public final class MpvHookPipeline {
         return finalTexture;
     }
 
-    private boolean isSourceBind(String bind) {
+    private static boolean isSourceBind(String bind) {
         return "LUMA".equals(bind) || "MAIN".equals(bind) || "HOOKED".equals(bind)
                 || "OUTPUT".equals(bind) || "PREKERNEL".equals(bind) || "POSTKERNEL".equals(bind);
     }
@@ -264,17 +302,15 @@ public final class MpvHookPipeline {
             GLES20.glDeleteTextures(1, t, 0);
             finalTexture = 0;
         }
-        for (MpvHookShaderCompiler.PassSpec spec : passes) {
-            if (spec.program != 0) {
-                GLES20.glDeleteProgram(spec.program);
-                spec.program = 0;
+        for (CompiledPass compiled : passes) {
+            if (compiled.spec.program != 0) {
+                GLES20.glDeleteProgram(compiled.spec.program);
+                compiled.spec.program = 0;
             }
         }
     }
 
-    private void drawQuad(int program) {
-        int position = GLES20.glGetAttribLocation(program, "aPosition");
-        int coordinate = GLES20.glGetAttribLocation(program, "aTexCoord");
+    private void drawQuad(int position, int coordinate) {
         positions.position(0);
         coordinates.position(0);
         GLES20.glEnableVertexAttribArray(position);
