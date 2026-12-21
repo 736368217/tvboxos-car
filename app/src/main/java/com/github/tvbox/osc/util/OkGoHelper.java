@@ -136,6 +136,13 @@ public class OkGoHelper {
         helper.setOkClient(ItvClient);
         helper.setPrefetchClient(prefetchClient);
         helper.setSmartMediaDns(smartMediaDns);
+        boolean prefetchEnabled = true;
+        try {
+            Object raw = Hawk.get(HawkConfig.HLS_PREFETCH_ENABLED, true);
+            if (raw instanceof Boolean) prefetchEnabled = (Boolean) raw;
+            else if ("false".equalsIgnoreCase(String.valueOf(raw))) prefetchEnabled = false;
+        } catch (Throwable ignored) {}
+        helper.setHlsPrefetchEnabled(prefetchEnabled);
     }
 
     /**

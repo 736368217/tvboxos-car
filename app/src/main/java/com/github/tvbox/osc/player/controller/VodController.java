@@ -239,6 +239,7 @@ public class VodController extends BaseController {
     TextView mPlayerIJKBtn;
     TextView mPlayerRetry;
     TextView mPlayrefresh;
+    TextView mHlsPrefetchBtn;
     public TextView mPlayerTimeStartEndText;
     public TextView mPlayerTimeStartBtn;
     public TextView mPlayerTimeSkipBtn;
@@ -613,6 +614,7 @@ public class VodController extends BaseController {
             mCarInterpBtn.setVisibility(GONE);
         }
         updateAudioButtons();
+        updateHlsPrefetchButton();
         updateFrameRateDisplay();
     }
 
@@ -623,6 +625,41 @@ public class VodController extends BaseController {
             mAudioCompareBtn.setSelected(audioOn);
             mAudioCompareBtn.setTextColor(Color.WHITE);
         }
+    }
+
+    private static boolean isHlsPrefetchEnabledPref() {
+        try {
+            Object raw = Hawk.get(HawkConfig.HLS_PREFETCH_ENABLED, true);
+            if (raw instanceof Boolean) return (Boolean) raw;
+            if ("false".equalsIgnoreCase(String.valueOf(raw))) return false;
+        } catch (Throwable ignored) {}
+        return true;
+    }
+
+    private void updateHlsPrefetchButton() {
+        if (mHlsPrefetchBtn != null) {
+            boolean enabled = isHlsPrefetchEnabledPref();
+            mHlsPrefetchBtn.setText("多路加速" + (enabled ? "开" : "关"));
+            mHlsPrefetchBtn.setSelected(enabled);
+            mHlsPrefetchBtn.setTextColor(Color.WHITE);
+        }
+    }
+
+    private void toggleHlsPrefetch() {
+        resetAutoHideTimer();
+        boolean next = !isHlsPrefetchEnabledPref();
+        Hawk.put(HawkConfig.HLS_PREFETCH_ENABLED, next);
+        xyz.doikki.videoplayer.exo.ExoMediaSourceHelper.getInstance(getContext())
+                .setHlsPrefetchEnabled(next);
+        updateHlsPrefetchButton();
+        LOG.i("echo-hls-prefetch-toggle enabled=" + next);
+        com.github.tvbox.osc.diag.DiagLog.event("hls_prefetch_toggle enabled=" + next);
+        CarEnhance.toast(getContext(), next ? "多路加速已开启 · 正在重连" : "多路加速已关闭 · 正在重连");
+        com.github.tvbox.osc.util.OkGoHelper.evictMediaConnections(null);
+        if (listener != null) {
+            listener.replay(false);
+        }
+        hideBottom();
     }
 
     private void toggleSmartAudio() {
@@ -966,6 +1003,13 @@ public class VodController extends BaseController {
         mCarInterpBtn = findViewById(R.id.play_car_interp);
         mAudioCompareBtn = findViewById(R.id.play_audio_compare);
         mAudioCompareBtn.setOnClickListener(v -> toggleSmartAudio());
+        mHlsPrefetchBtn = findViewById(R.id.play_hls_prefetch);
+        if (mHlsPrefetchBtn != null) {
+            mHlsPrefetchBtn.setOnClickListener(v -> {
+                FastClickCheckUtil.check(v);
+                toggleHlsPrefetch();
+            });
+        }
         if (mPlayToggleBtn != null) {
             mPlayToggleBtn.setOnClickListener(v -> {
                 resetAutoHideTimer();

@@ -339,10 +339,17 @@ public class UpdateDialog extends BaseDialog {
         btnClose.setText("取消");
     }
 
+    private static String formatNotes(String raw) {
+        if (raw == null) return "";
+        return raw.replace("\r\n", "\n").replace('\r', '\n').trim();
+    }
+
     private void applyStateUpToDate() {
         progressBox.setVisibility(View.GONE);
         tvVersions.setText("当前版本 " + info.localVersion + " · 已是最新版本");
-        tvNotes.setText("");
+        String notes = formatNotes(info.notes);
+        boolean hasDetail = notes.length() > 0 && !notes.equals(info.remoteVersion) && !notes.equals(info.localVersion);
+        tvNotes.setText(hasDetail ? "本版更新内容：\n" + notes : "");
         tvHint.setText("检查通道：" + info.channelLabel);
         btnUpdate.setVisibility(View.GONE);
         btnSkip.setVisibility(View.GONE);
@@ -354,7 +361,7 @@ public class UpdateDialog extends BaseDialog {
         downloading = false;
         progressBox.setVisibility(View.GONE);
         tvVersions.setText("当前 " + info.localVersion + "  →  最新 " + info.remoteVersion);
-        String notes = info.notes == null ? "" : info.notes.trim();
+        String notes = formatNotes(info.notes);
         tvNotes.setText(notes.length() == 0 ? "（该版本没有填写更新说明）" : notes);
         tvHint.setText(sizeText(info.apkSize) + " · 通道 " + info.channelLabel);
         btnUpdate.setText("立即更新");

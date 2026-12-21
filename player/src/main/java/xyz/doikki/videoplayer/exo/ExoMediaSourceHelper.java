@@ -38,6 +38,7 @@ public final class ExoMediaSourceHelper {
     private volatile OkHttpClient mFallbackClient;
     private volatile OkHttpClient mFallbackPrefetchClient;
     private volatile SmartMediaDns mSmartMediaDns;
+    private volatile boolean mHlsPrefetchEnabled = true;
 
 
     private ExoMediaSourceHelper(Context context) {
@@ -67,6 +68,15 @@ public final class ExoMediaSourceHelper {
     /** Registers the shared SmartMediaDns so stall/refresh recovery can evict stale Fake-IP/DNS entries. */
     public void setSmartMediaDns(SmartMediaDns dns) {
         mSmartMediaDns = dns;
+    }
+
+    /** Controls whether VOD HLS playback uses parallel HTTP/1.1 multi-connection segment prefetching. */
+    public void setHlsPrefetchEnabled(boolean enabled) {
+        mHlsPrefetchEnabled = enabled;
+    }
+
+    public boolean isHlsPrefetchEnabled() {
+        return mHlsPrefetchEnabled;
     }
 
     /**
@@ -124,18 +134,22 @@ public final class ExoMediaSourceHelper {
         DataSource.Factory baseUpstreamFactory = httpFactory;
         HlsReadProgress progress = null;
         if (contentType == C.TYPE_HLS && isHttpScheme(contentUri)) {
-            HlsPrefetchEngine engine = new HlsPrefetchEngine(
-                    getOrCreatePrefetchClient(),
-                    bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes),
-                    msg -> Log.i("HlsPrefetch", msg));
-            if (recovery) engine.prioritizeRecoverySegment();
-            progress = engine.readProgress();
-            engine.setNetworkStallListener(this::onNetworkFailure);
-            owner.replace(engine);
-            String userAgent = extractUserAgent(headers);
-            Map<String, String> cleanHeaders = extractRequestHeaders(headers);
-            baseUpstreamFactory = new HlsPrefetchDataSource.Factory(
-                    httpFactory, engine, uri, userAgent, cleanHeaders);
+            if (mHlsPrefetchEnabled) {
+                HlsPrefetchEngine engine = new HlsPrefetchEngine(
+                        getOrCreatePrefetchClient(),
+                        bytes -> ExoTransferSpeedTracker.get().recordBytes(bytes),
+                        msg -> Log.i("HlsPrefetch", msg));
+                if (recovery) engine.prioritizeRecoverySegment();
+                progress = engine.readProgress();
+                engine.setNetworkStallListener(this::onNetworkFailure);
+                owner.replace(engine);
+                String userAgent = extractUserAgent(headers);
+                Map<String, String> cleanHeaders = extractRequestHeaders(headers);
+                baseUpstreamFactory = new HlsPrefetchDataSource.Factory(
+                        httpFactory, engine, uri, userAgent, cleanHeaders);
+            } else {
+                Log.i("HlsPrefetch", "bypassed (user disabled)");
+            }
         }
         DataSource.Factory factory;
         if (isCache) {

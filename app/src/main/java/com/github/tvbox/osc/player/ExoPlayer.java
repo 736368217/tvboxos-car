@@ -53,6 +53,9 @@ public class ExoPlayer extends ExoMediaPlayer {
     private static final long RECOVERY_SUCCESS_PROGRESS_MS = 5_000;
     private static final long MEANINGFUL_BUFFER_ADVANCE_MS = 2_000;
     private static final int MAX_SPEED_DEFERRED_CHECKS = 3;
+    private static final long VIDEO_STALL_CHECK_MS = 1_500;
+    private static final long VIDEO_STALL_THRESHOLD_MS = 1_500;
+    private static final long VIDEO_STALL_LOG_INTERVAL_MS = 3_000;
     private static AudioTrackMemory memory;
     private volatile long internalSubtitleDelayUs;
     private volatile float audioGain = 1f;
@@ -72,6 +75,37 @@ public class ExoPlayer extends ExoMediaPlayer {
     private long bufferingBufferedPosition;
     private int bufferingSpeedDeferrals;
     private long bufferingReadBytes;
+    private volatile long lastVideoFrameRealtimeMs;
+    private volatile long lastVideoFramePtsUs = C.TIME_UNSET;
+    private long lastVideoStallLogMs;
+    private final Runnable videoStallWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (!shouldWatchVideoStall()) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            long last = lastVideoFrameRealtimeMs;
+            if (last > 0L) {
+                long gap = now - last;
+                if (gap >= VIDEO_STALL_THRESHOLD_MS && now - lastVideoStallLogMs >= VIDEO_STALL_LOG_INTERVAL_MS) {
+                    lastVideoStallLogMs = now;
+                    long posMs = mInternalPlayer.getCurrentPosition();
+                    long bufAheadMs = Math.max(0L, mInternalPlayer.getBufferedPosition() - posMs);
+                    DecoderCounters vc = mInternalPlayer.getVideoDecoderCounters();
+                    DecoderCounters ac = mInternalPlayer.getAudioDecoderCounters();
+                    LOG.i("echo-exo-diag video_stall gapMs=" + gap
+                            + " posMs=" + posMs
+                            + " lastVptsMs=" + (lastVideoFramePtsUs == C.TIME_UNSET ? -1L : lastVideoFramePtsUs / 1000L)
+                            + " bufAheadMs=" + bufAheadMs
+                            + " prefetch=" + (mMediaSourceHelper != null && mMediaSourceHelper.isHlsPrefetchEnabled())
+                            + " video(" + formatCounters(vc) + ")"
+                            + " audio(" + formatCounters(ac) + ")");
+                }
+            }
+            if (bufferingHandler != null) {
+                bufferingHandler.postDelayed(this, VIDEO_STALL_CHECK_MS);
+            }
+        }
+    };
 
     private HlsReadProgress hlsReadProgress() {
         if (mMediaSource == null) return null;
@@ -169,6 +203,8 @@ public class ExoPlayer extends ExoMediaPlayer {
         setRenderersFactory(buildRenderersFactory(context, this));
         memory = AudioTrackMemory.getInstance(context);
         setAudioUsageMedia(readBool(com.github.tvbox.osc.util.HawkConfig.AUDIO_USAGE_MEDIA, true));
+        xyz.doikki.videoplayer.exo.ExoMediaSourceHelper.getInstance(context)
+                .setHlsPrefetchEnabled(readBool(com.github.tvbox.osc.util.HawkConfig.HLS_PREFETCH_ENABLED, true));
         LOG.i("echo-exo-car-prebuffer-load-control min=25s max=60s cap=48MB rebuf=4.5s back=15s");
     }
 
@@ -321,9 +357,15 @@ public class ExoPlayer extends ExoMediaPlayer {
         audioProcessingMode = com.github.tvbox.osc.car.CarEnhance.audioProcessingMode();
         super.initPlayer();
         sourceFpsEstimator.reset();
-        mInternalPlayer.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
-                sourceFpsEstimator.onFramePresentationTimeUs(
-                        presentationTimeUs, format != null ? format.frameRate : Format.NO_VALUE));
+        lastVideoFrameRealtimeMs = 0L;
+        lastVideoFramePtsUs = C.TIME_UNSET;
+        lastVideoStallLogMs = 0L;
+        mInternalPlayer.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
+            lastVideoFrameRealtimeMs = android.os.SystemClock.elapsedRealtime();
+            lastVideoFramePtsUs = presentationTimeUs;
+            sourceFpsEstimator.onFramePresentationTimeUs(
+                    presentationTimeUs, format != null ? format.frameRate : Format.NO_VALUE);
+        });
         bufferingHandler = new Handler(mInternalPlayer.getApplicationLooper());
         mInternalPlayer.addListener(new Player.Listener() {
             @Override
@@ -340,20 +382,27 @@ public class ExoPlayer extends ExoMediaPlayer {
                     if (bufferingRecoveryAttempted && bufferingRecoveryReadyPosition == C.TIME_UNSET) {
                         bufferingRecoveryReadyPosition = mInternalPlayer.getCurrentPosition();
                     }
+                    lastVideoFrameRealtimeMs = android.os.SystemClock.elapsedRealtime();
                 } else if (playbackState == Player.STATE_BUFFERING && shouldCheckBuffering()) {
                     logBufferingDecoders("start");
                 }
                 scheduleBufferingCheck();
+                scheduleVideoStallWatchdog();
             }
 
             @Override
             public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+                if (playWhenReady) {
+                    lastVideoFrameRealtimeMs = android.os.SystemClock.elapsedRealtime();
+                }
                 scheduleBufferingCheck();
+                scheduleVideoStallWatchdog();
             }
 
             @Override
             public void onPlaybackSuppressionReasonChanged(int playbackSuppressionReason) {
                 scheduleBufferingCheck();
+                scheduleVideoStallWatchdog();
             }
 
             @Override
@@ -493,12 +542,45 @@ public class ExoPlayer extends ExoMediaPlayer {
         bufferingHandler.postDelayed(bufferingTimeout, BUFFERING_TIMEOUT_MS);
     }
 
+    private boolean shouldWatchVideoStall() {
+        return mInternalPlayer != null
+                && mInternalPlayer.getPlaybackState() == Player.STATE_READY
+                && mInternalPlayer.getPlayWhenReady()
+                && mInternalPlayer.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                && mInternalPlayer.getVideoFormat() != null;
+    }
+
+    private void scheduleVideoStallWatchdog() {
+        if (bufferingHandler == null) return;
+        bufferingHandler.removeCallbacks(videoStallWatchdog);
+        if (shouldWatchVideoStall()) {
+            bufferingHandler.postDelayed(videoStallWatchdog, VIDEO_STALL_CHECK_MS);
+        }
+    }
+
     private void resetBufferingRecovery() {
-        if (bufferingHandler != null) bufferingHandler.removeCallbacks(bufferingTimeout);
+        if (bufferingHandler != null) {
+            bufferingHandler.removeCallbacks(bufferingTimeout);
+            bufferingHandler.removeCallbacks(videoStallWatchdog);
+        }
         vodPlaybackReady = false;
         bufferingRecoveryAttempted = false;
         bufferingRecoveryReadyPosition = C.TIME_UNSET;
         bufferingSpeedDeferrals = 0;
+        lastVideoFrameRealtimeMs = 0L;
+        lastVideoFramePtsUs = C.TIME_UNSET;
+        lastVideoStallLogMs = 0L;
+    }
+
+    private static String formatCounters(DecoderCounters counters) {
+        if (counters == null) return "none";
+        counters.ensureUpdated();
+        return "queued=" + counters.queuedInputBufferCount
+                + ", rendered=" + counters.renderedOutputBufferCount
+                + ", skipped=" + counters.skippedOutputBufferCount
+                + ", dropped=" + counters.droppedBufferCount
+                + ", skipIn=" + counters.skippedInputBufferCount
+                + ", dropKf=" + counters.droppedToKeyframeCount;
     }
 
     private void logBufferingDecoders(String stage) {
@@ -513,14 +595,8 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     private void logBufferingDecoder(String stage, String type, Format format, DecoderCounters counters) {
-        String counts = "none";
-        if (counters != null) {
-            counters.ensureUpdated();
-            counts = "queued=" + counters.queuedInputBufferCount + ", rendered=" + counters.renderedOutputBufferCount
-                    + ", skipped=" + counters.skippedOutputBufferCount + ", dropped=" + counters.droppedBufferCount;
-        }
         LOG.i("echo-exo-buffering-decoder stage=" + stage + ", type=" + type
-                + ", format=" + format + ", counters=" + counts);
+                + ", format=" + format + ", counters=" + formatCounters(counters));
     }
 
     @Override
@@ -964,8 +1040,9 @@ public class ExoPlayer extends ExoMediaPlayer {
             android.util.Log.i("CarAudio", "sink_built floatOut=" + enableFloatOutput
                     + " atParams=" + enableAudioTrackPlaybackParams
                     + " offloadArg=" + enableOffload + " processors=" + processors.length
-                    + " gain=" + processor.getGain());
-            return sink;
+                    + " gain=" + processor.getGain() + " clockGuard=true");
+            return new xyz.doikki.videoplayer.exo.GuardedAudioSink(
+                    sink, msg -> LOG.i("echo-exo-diag " + msg));
         }
     }
 

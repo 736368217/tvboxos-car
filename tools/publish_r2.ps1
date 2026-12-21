@@ -23,6 +23,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$Apk,
     [string]$Notes = '',
+    [string]$NotesFile = '',
     [int]$VersionCode = 0,
     [string]$BaseUrl = 'https://dl.736.de5.net',
     [string]$TokenFile = '',
@@ -57,6 +58,13 @@ $sha = Get-Sha256Hex $apkItem.FullName
 $size = $apkItem.Length
 $apkKey = "$Project/$($apkItem.Name)"
 
+$resolvedNotes = $Notes
+if ($NotesFile) {
+    if (-not (Test-Path -LiteralPath $NotesFile)) { Fail "notes file not found: $NotesFile" }
+    $resolvedNotes = (Get-Content -LiteralPath $NotesFile -Raw -Encoding UTF8).Trim()
+}
+if (-not $resolvedNotes) { $resolvedNotes = $Version }
+
 $manifest = [ordered]@{
     version     = $Version
     versionCode = $VersionCode
@@ -64,7 +72,7 @@ $manifest = [ordered]@{
     size        = $size
     sha256      = $sha
     publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    notes       = $Version
+    notes       = $resolvedNotes
 }
 $manifestJson = ($manifest | ConvertTo-Json -Depth 4)
 

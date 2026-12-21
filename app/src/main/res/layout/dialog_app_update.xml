@@ -37,14 +37,15 @@
             app:layout_constraintRight_toRightOf="parent"
             app:layout_constraintTop_toBottomOf="@+id/title" />
 
-        <!-- 更新说明（Release 正文） -->
+        <!-- 更新说明（软件内可读更新日志，支持多行滚动） -->
         <ScrollView
             android:id="@+id/scroll"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:scrollbars="none"
+            android:fadeScrollbars="false"
+            android:scrollbars="vertical"
             app:layout_constrainedHeight="true"
-            app:layout_constraintHeight_max="@dimen/vs_300"
+            app:layout_constraintHeight_max="@dimen/vs_360"
             app:layout_constraintLeft_toLeftOf="parent"
             app:layout_constraintRight_toRightOf="parent"
             app:layout_constraintTop_toBottomOf="@+id/tvVersions">
@@ -53,7 +54,9 @@
                 android:id="@+id/tvNotes"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:lineSpacingMultiplier="1.4"
+                android:lineSpacingMultiplier="1.45"
+                android:paddingEnd="@dimen/vs_8"
+                android:paddingRight="@dimen/vs_8"
                 android:textColor="@color/dialog_text_primary"
                 android:textSize="@dimen/ts_22" />
         </ScrollView>
