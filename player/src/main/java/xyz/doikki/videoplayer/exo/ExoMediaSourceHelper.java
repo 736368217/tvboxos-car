@@ -92,7 +92,7 @@ public final class ExoMediaSourceHelper {
         }
         SmartMediaDns dns = mSmartMediaDns;
         if (dns != null) {
-            dns.evictHost(host);
+            dns.evictHostPreservingFakeIpFallback(host);
         }
         evictClientPool(mClient);
         evictClientPool(mPrefetchClient);

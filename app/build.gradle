@@ -7,8 +7,8 @@ android {
         applicationId 'com.github.tvbox.osc.jun'
         targetSdkVersion 28
         // 命名规则：<上游白盒基准版本>-car.7-<我方迭代号>
-        versionCode 96
-        versionName '3.1.0-car.7-r124'
+        versionCode 97
+        versionName '3.1.0-car.7-r125'
         // 诊断上传只写令牌只在构建机上从本地 gitignored 的 car/ci/upload-token.txt 注入，仓库与源码里不含明文。
         def uploadTokenFile = rootProject.file('car/ci/upload-token.txt')
         buildConfigField "String", "UPLOAD_TOKEN", "\"${uploadTokenFile.exists() ? uploadTokenFile.text.trim() : ''}\""

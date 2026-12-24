@@ -39,6 +39,8 @@ public final class SmartMediaDns implements Dns {
 
     static final long CACHE_TTL_MS = 60_000L;
     static final long FAILURE_COOLDOWN_MS = 60_000L;
+    /** Dead Clash/VPN Fake-IPs (198.18.0.0/15) stay stale for hours; keep DoH fallback sticky longer. */
+    static final long FAKE_IP_FALLBACK_COOLDOWN_MS = 10 * 60_000L;
 
     public interface Clock {
         long nowMs();
@@ -63,6 +65,7 @@ public final class SmartMediaDns implements Dns {
     private final ConcurrentHashMap<String, CacheEntry> fallbackCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> penalizedUntilMs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> fallbackModeUntilMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Boolean> fakeIpFallbackHosts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicInteger> cursors = new ConcurrentHashMap<>();
 
     public SmartMediaDns(Dns delegate) {
@@ -203,12 +206,18 @@ public final class SmartMediaDns implements Dns {
         // Evict stale DNS cache immediately so the next retry re-resolves fresh IPs.
         cache.remove(hostKey);
         // If a Clash/VPN Fake-IP failed OR all known system IPs for this host are now penalized,
-        // activate direct DoH fallback for FAILURE_COOLDOWN_MS so dead Fake-IP routes self-heal.
-        if (fallbackResolver != null && (isFakeIpString(ipAddress) || allPenalized)) {
-            Long prev = fallbackModeUntilMs.put(hostKey, now + FAILURE_COOLDOWN_MS);
+        // activate direct DoH fallback so dead Fake-IP routes self-heal.
+        boolean fakeIp = isFakeIpString(ipAddress);
+        if (fallbackResolver != null && (fakeIp || allPenalized)) {
+            long cooldown = fakeIp ? FAKE_IP_FALLBACK_COOLDOWN_MS : FAILURE_COOLDOWN_MS;
+            if (fakeIp) {
+                fakeIpFallbackHosts.put(hostKey, Boolean.TRUE);
+            }
+            Long prev = fallbackModeUntilMs.put(hostKey, now + cooldown);
             if (prev == null || prev <= now) {
                 logInfo("doh_fallback_active host=" + hostKey + " failedIp=" + ipAddress
-                        + " fakeIp=" + isFakeIpString(ipAddress) + " allPenalized=" + allPenalized);
+                        + " fakeIp=" + fakeIp + " allPenalized=" + allPenalized
+                        + " cooldownMs=" + cooldown);
             }
         }
     }
@@ -219,7 +228,17 @@ public final class SmartMediaDns implements Dns {
 
     public void reportSuccess(String hostname, String ipAddress) {
         if (hostname == null || ipAddress == null || ipAddress.isEmpty()) return;
-        penalizedUntilMs.remove(penaltyKey(normalizeHost(hostname), ipAddress));
+        String hostKey = normalizeHost(hostname);
+        penalizedUntilMs.remove(penaltyKey(hostKey, ipAddress));
+        // If direct DoH is actively succeeding for a host whose system DNS returned a dead Fake-IP,
+        // slide the DoH fallback window forward so a long episode never falls back into 198.18.x.x mid-stream.
+        if (!isFakeIpString(ipAddress) && Boolean.TRUE.equals(fakeIpFallbackHosts.get(hostKey))) {
+            long now = clock.nowMs();
+            Long until = fallbackModeUntilMs.get(hostKey);
+            if (until != null && until > now) {
+                fallbackModeUntilMs.put(hostKey, now + FAKE_IP_FALLBACK_COOLDOWN_MS);
+            }
+        }
     }
 
     public void evictHost(String hostname) {
@@ -231,6 +250,32 @@ public final class SmartMediaDns implements Dns {
         cache.remove(hostKey);
         fallbackCache.remove(hostKey);
         fallbackModeUntilMs.remove(hostKey);
+        fakeIpFallbackHosts.remove(hostKey);
+        String prefix = hostKey + "|";
+        for (String key : penalizedUntilMs.keySet()) {
+            if (key.startsWith(prefix)) {
+                penalizedUntilMs.remove(key);
+            }
+        }
+    }
+
+    /**
+     * Evicts cached DNS entries on automatic HLS stall/circuit recovery WITHOUT wiping an active
+     * Fake-IP DoH fallback (otherwise recovery immediately reconnects to the dead 198.18.x.x Fake-IP).
+     */
+    public void evictHostPreservingFakeIpFallback(String hostname) {
+        if (hostname == null || hostname.isEmpty()) {
+            cache.clear();
+            fallbackCache.clear();
+            penalizedUntilMs.clear();
+            return;
+        }
+        String hostKey = normalizeHost(hostname);
+        cache.remove(hostKey);
+        fallbackCache.remove(hostKey);
+        if (!Boolean.TRUE.equals(fakeIpFallbackHosts.get(hostKey))) {
+            fallbackModeUntilMs.remove(hostKey);
+        }
         String prefix = hostKey + "|";
         for (String key : penalizedUntilMs.keySet()) {
             if (key.startsWith(prefix)) {
@@ -243,6 +288,7 @@ public final class SmartMediaDns implements Dns {
         cache.clear();
         fallbackCache.clear();
         fallbackModeUntilMs.clear();
+        fakeIpFallbackHosts.clear();
         penalizedUntilMs.clear();
     }
 

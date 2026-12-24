@@ -151,6 +151,16 @@ public class VodController extends BaseController {
     }
 
     @Override
+    protected boolean isControlBarVisible() {
+        return isBottomVisible();
+    }
+
+    @Override
+    protected boolean isPreviewTapMode() {
+        return previewMode;
+    }
+
+    @Override
     public boolean onDown(MotionEvent e) {
         portraitEpisodeSwipeTriggered = false;
         return super.onDown(e);
@@ -914,11 +924,13 @@ public class VodController extends BaseController {
                     togglePlay();
                 }
             });
+            installCarButtonTouch(mPausePlayPill, false);
         }
         mSeekBar = findViewById(R.id.seekBar);
         CircleThumbDrawable seekThumb = new CircleThumbDrawable(getContext());
         mSeekBar.setThumb(seekThumb);
         mSeekBar.setThumbOffset(seekThumb.getIntrinsicWidth() / 2);
+        installDampedSeekBarTouch(mSeekBar);
         mProgressRoot = findViewById(R.id.tv_progress_container);
         mProgressIcon = findViewById(R.id.tv_progress_icon);
         mProgressText = findViewById(R.id.tv_progress_text);
@@ -1040,6 +1052,18 @@ public class VodController extends BaseController {
                 updateMorePanelVisibility();
             });
         }
+        installCarButtonTouch(mPlayToggleBtn, true);
+        installCarButtonTouch(mPreBtn, true);
+        installCarButtonTouch(mNextBtn, true);
+        installCarButtonTouch(mEpisodeBtn, true);
+        installCarButtonTouch(mLineBtn, true);
+        installCarButtonTouch(mPlayerSpeedBtn, true);
+        installCarButtonTouch(mAudioCompareBtn, true);
+        installCarButtonTouch(mHlsPrefetchBtn, true);
+        installCarButtonTouch(mPlayrefresh, true);
+        installCarButtonTouch(mMoreBtn, true);
+        installCarButtonTouch(mCarVideoBtn, true);
+        installCarButtonTouch(mCarSrBtn, true);
         OnTouchListener resetTimerOnTouch = (v, event) -> {
             resetAutoHideTimer();
             return false;
@@ -1092,6 +1116,7 @@ public class VodController extends BaseController {
                 }
             }
         });
+        installCarButtonTouch(backBtn, false);
         mLockView = findViewById(R.id.tv_lock);
         mLockView.setOnClickListener(new OnClickListener() {
             @Override
@@ -1105,6 +1130,7 @@ public class VodController extends BaseController {
                 showLockView();
             }
         });
+        installCarButtonTouch(mLockView, false);
         View rootView = findViewById(R.id.rootView);
         rootView.setOnTouchListener(new OnTouchListener() {
             @Override
@@ -1932,6 +1958,166 @@ public class VodController extends BaseController {
         if (mCurrentTime != null) {
             mCurrentTime.setText(stringForTime(safeTimeMs(newPosition)));
         }
+    }
+
+    /**
+     * 车机按钮宽容点击与防连击去抖：
+     * 1) 允许手指在按钮边界外 48px 内抖动仍正常触发点击（防止车内颠簸取消按钮点击）；
+     * 2) 处于横向滚动栏内且水平拖动 >72px 时让位于滚动；
+     * 3) 350ms 防抖避免颠簸双击导致暂停后瞬间续播或连跳两集。
+     */
+    private void installCarButtonTouch(final View view, final boolean insideHorizontalScroll) {
+        if (view == null) return;
+        view.setOnTouchListener(new OnTouchListener() {
+            private float downRawX;
+            private boolean cancelled;
+            private long lastClickTimeMs;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                int action = event.getActionMasked();
+                android.view.ViewParent parent = v.getParent();
+                switch (action) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = event.getRawX();
+                        cancelled = false;
+                        // 阻止外层 HorizontalScrollView 在 ~18px 系统 touchSlop 就抢走点击导致车内轻微手抖取消按钮触发；
+                        // 仅当横向滑动超过 BUTTON_SCROLL_CANCEL_PX (72px) 时才放手给滚动条。
+                        if (parent != null) {
+                            parent.requestDisallowInterceptTouchEvent(true);
+                        }
+                        v.setPressed(true);
+                        resetAutoHideTimer();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (insideHorizontalScroll
+                                && Math.abs(event.getRawX() - downRawX)
+                                        > com.github.tvbox.osc.car.PlaybackTouchPolicy.BUTTON_SCROLL_CANCEL_PX) {
+                            cancelled = true;
+                            v.setPressed(false);
+                            if (parent != null) {
+                                parent.requestDisallowInterceptTouchEvent(false);
+                            }
+                            return false;
+                        }
+                        boolean inside = com.github.tvbox.osc.car.PlaybackTouchPolicy.isInsideForgivingBounds(
+                                event.getX(), event.getY(), v.getWidth(), v.getHeight(),
+                                com.github.tvbox.osc.car.PlaybackTouchPolicy.BUTTON_HIT_SLOP_PX);
+                        v.setPressed(!cancelled && inside);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (parent != null) {
+                            parent.requestDisallowInterceptTouchEvent(false);
+                        }
+                        boolean insideUp = com.github.tvbox.osc.car.PlaybackTouchPolicy.isInsideForgivingBounds(
+                                event.getX(), event.getY(), v.getWidth(), v.getHeight(),
+                                com.github.tvbox.osc.car.PlaybackTouchPolicy.BUTTON_HIT_SLOP_PX);
+                        v.setPressed(false);
+                        if (!cancelled && insideUp) {
+                            long now = android.os.SystemClock.uptimeMillis();
+                            if (com.github.tvbox.osc.car.PlaybackTouchPolicy.isDebounceAllowed(lastClickTimeMs, now)) {
+                                lastClickTimeMs = now;
+                                v.performClick();
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (parent != null) {
+                            parent.requestDisallowInterceptTouchEvent(false);
+                        }
+                        cancelled = true;
+                        v.setPressed(false);
+                        return false;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
+    /**
+     * 进度条钝化防误触：
+     * - 落在当前进度滑块 96px 内：直接按原生 SeekBar 拖动手感处理；
+     * - 落在远离滑块的轨道上（例如去点上方暂停/下一集时手指蹭到进度条）：
+     *   轻点不跳进度；只有明确横向拖动 >=36px 才开始拖动进度条并提交跳转。
+     */
+    private void installDampedSeekBarTouch(final SeekBar seekBar) {
+        if (seekBar == null) return;
+        seekBar.setOnTouchListener(new OnTouchListener() {
+            private float downX;
+            private boolean nativeThumbMode;
+            private boolean manualDragActive;
+
+            private float thumbCenterX(SeekBar sb) {
+                int padL = sb.getPaddingLeft();
+                int trackW = Math.max(1, sb.getWidth() - padL - sb.getPaddingRight());
+                int max = Math.max(1, sb.getMax());
+                return padL + (trackW * (float) sb.getProgress()) / max;
+            }
+
+            private int progressForX(SeekBar sb, float x) {
+                int padL = sb.getPaddingLeft();
+                int trackW = Math.max(1, sb.getWidth() - padL - sb.getPaddingRight());
+                float ratio = Math.max(0f, Math.min(1f, (x - padL) / trackW));
+                return Math.round(ratio * sb.getMax());
+            }
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (!seekBar.isEnabled() || !isInPlaybackState()) return true;
+                int action = event.getActionMasked();
+                switch (action) {
+                    case MotionEvent.ACTION_DOWN:
+                        resetAutoHideTimer();
+                        downX = event.getX();
+                        manualDragActive = false;
+                        nativeThumbMode = Math.abs(downX - thumbCenterX(seekBar))
+                                <= com.github.tvbox.osc.car.PlaybackTouchPolicy.SEEKBAR_THUMB_TOLERANCE_PX;
+                        return !nativeThumbMode;
+                    case MotionEvent.ACTION_MOVE:
+                        if (nativeThumbMode) return false;
+                        float x = event.getX();
+                        if (!manualDragActive && com.github.tvbox.osc.car.PlaybackTouchPolicy.shouldAcceptSeekBarTouch(
+                                downX, x, thumbCenterX(seekBar))) {
+                            manualDragActive = true;
+                            beginSeekBarTracking();
+                        }
+                        if (manualDragActive) {
+                            int progress = progressForX(seekBar, x);
+                            seekBar.setProgress(progress);
+                            updateSeekBarTime(progress);
+                            if (mControlWrapper != null) {
+                                int duration = safeTimeMs(mControlWrapper.getDuration());
+                                int target = safeTimeMs(getSeekBarPosition(progress));
+                                updateSeekUI(mSeekStartPosition, target, duration);
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (nativeThumbMode) {
+                            nativeThumbMode = false;
+                            return false;
+                        }
+                        if (manualDragActive) {
+                            manualDragActive = false;
+                            if (action == MotionEvent.ACTION_UP) {
+                                finishSeekBarTracking();
+                            } else {
+                                mIsDragging = false;
+                                if (mControlWrapper != null) {
+                                    mControlWrapper.startProgress();
+                                    mControlWrapper.startFadeOut();
+                                }
+                                resetAutoHideTimer();
+                            }
+                        }
+                        return true;
+                    default:
+                        return !nativeThumbMode;
+                }
+            }
+        });
     }
 
     private void moveSeekBarByKey(int dir) {

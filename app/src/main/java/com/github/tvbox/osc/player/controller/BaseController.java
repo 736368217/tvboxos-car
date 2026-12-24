@@ -55,7 +55,24 @@ public abstract class BaseController extends BaseVideoController implements Gest
     private static final int AXIS_NONE = 0, AXIS_X = 1, AXIS_Y = 2, AXIS_IGNORE = 3;
     private int mGestureAxis = AXIS_NONE;
     private float mDownX, mDownY;
-    private int mAxisSlopPx;
+    private long mDownTimeMs;
+    private float mMaxMoveDistPx;
+    private float mLastDeltaX;
+    private int mSeekStartPositionMs;
+    private boolean mMultiTouchCancelled;
+    private boolean mDownOnEdge;
+    /** 宽容单/双击状态机：替代系统 GestureDetector 极小的 18px 误触阈值。 */
+    private boolean mHasPendingSingleTap;
+    private float mPendingTapX, mPendingTapY;
+    private long mPendingTapUpTimeMs;
+    private final Runnable mConfirmSingleTapRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!mHasPendingSingleTap) return;
+            mHasPendingSingleTap = false;
+            onCarSingleTap();
+        }
+    };
     private boolean mCanChangePosition = true;
     private boolean mEnableInNormal;
     private boolean mCanSlide;
@@ -127,6 +144,10 @@ public abstract class BaseController extends BaseVideoController implements Gest
         }
         mAudioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         mGestureDetector = new GestureDetector(getContext(), this);
+        // 禁用系统 GestureDetector 自带的单/双击识别（系统 touchSlop 仅 ~8-18px，车内轻微手抖即吞点击），
+        // 统一由 BaseController 的车机宽容点击状态机处理。
+        mGestureDetector.setOnDoubleTapListener(null);
+        mGestureDetector.setIsLongpressEnabled(this instanceof LiveController);
         setOnTouchListener(this);
         mSlideInfo = findViewWithTag("vod_control_slide_info");
         mLoading = findViewWithTag("vod_control_loading");
@@ -312,11 +333,20 @@ public abstract class BaseController extends BaseVideoController implements Gest
                 && mCurPlayState != VideoView.STATE_PLAYBACK_COMPLETED;
     }
 
+    protected boolean isControlBarVisible() {
+        return false;
+    }
+
+    protected boolean isPreviewTapMode() {
+        return false;
+    }
+
     protected boolean canHandleGesture(MotionEvent event) {
         return isInPlaybackState()
                 && mIsGestureEnabled
                 && mCanSlide
                 && !isLocked()
+                && !isControlBarVisible()
                 && !PlayerUtils.isEdge(getContext(), event);
     }
 
@@ -344,9 +374,25 @@ public abstract class BaseController extends BaseVideoController implements Gest
         mGestureAxis = AXIS_NONE;
         mDownX = e.getX();
         mDownY = e.getY();
-        mAxisSlopPx = Math.max(12, android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop() * 2);
+        mLastDeltaX = 0f;
+        mSeekStartPositionMs = mControlWrapper == null ? 0 : PlayerUtils.safeTimeMs(mControlWrapper.getCurrentPosition());
         mVolumeStart = clampVolume(mAppVolume);
         return true;
+    }
+
+    private void onCarSingleTap() {
+        onSingleTapConfirmed(null);
+    }
+
+    private void onCarDoubleTap() {
+        onDoubleTap(null);
+    }
+
+    protected void cancelPendingCarTap() {
+        mHasPendingSingleTap = false;
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mConfirmSingleTapRunnable);
+        }
     }
 
     /**
@@ -383,18 +429,19 @@ public abstract class BaseController extends BaseVideoController implements Gest
      */
     @Override
     public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
-        if (!canHandleGesture(e1)) return true;
-        // 用「按下点 → 当前点」的累计位移定轴，绝不用单个 MOVE 的逐帧增量。
-        // 起始抖动在垂直手势里常常带一点横向噪声，旧写法第一个 MOVE 就把它判成进度，
-        // 然后整段手势锁死进度 —— 用户想上下拉调音量却跳了播放位置。
+        if (mMultiTouchCancelled || e1 == null || e2 == null || !canHandleGesture(e1)) return true;
+        // 车机钝化策略：高死区（横滑 ~104px / 竖滑 ~81px @ 2880x1620）+ 1.6x 强主轴占优，
+        // 避免车内轻点暂停/呼出控制栏时因手指轻微抖动误触发进度拖动。
         float deltaX = mDownX - e2.getX();
         float deltaY = mDownY - e2.getY();
-        float absX = Math.abs(deltaX), absY = Math.abs(deltaY);
+        mLastDeltaX = deltaX;
+        int viewW = Math.max(1, getMeasuredWidth());
+        int viewH = Math.max(1, getMeasuredHeight());
         if (mGestureAxis == AXIS_NONE) {
-            if (Math.max(absX, absY) < mAxisSlopPx) return true;  // 轻微抖动：不定轴、不动作
-            int axis = com.github.tvbox.osc.car.GestureAxis.decide(
-                    deltaX, deltaY, mAxisSlopPx, 1.2f, mCanChangePosition);
+            int axis = com.github.tvbox.osc.car.PlaybackTouchPolicy.decideAxis(
+                    deltaX, deltaY, viewW, viewH, mCanChangePosition, isControlBarVisible());
             if (axis == com.github.tvbox.osc.car.GestureAxis.NONE) return true;
+            cancelPendingCarTap();
             mGestureAxis = axis == com.github.tvbox.osc.car.GestureAxis.X ? AXIS_X
                     : axis == com.github.tvbox.osc.car.GestureAxis.Y ? AXIS_Y : AXIS_IGNORE;
             mChangePosition = mGestureAxis == AXIS_X;
@@ -416,6 +463,8 @@ public abstract class BaseController extends BaseVideoController implements Gest
                 if (!mChangeBrightness && !mChangeVolume) mGestureAxis = AXIS_IGNORE;
             }
             if (mChangePosition || mChangeBrightness || mChangeVolume) {
+                mSeekStartPositionMs = mControlWrapper == null ? 0
+                        : PlayerUtils.safeTimeMs(mControlWrapper.getCurrentPosition());
                 for (Map.Entry<IControlComponent, Boolean> next : mControlComponents.entrySet()) {
                     IControlComponent component = next.getKey();
                     if (component instanceof IGestureComponent) {
@@ -429,13 +478,16 @@ public abstract class BaseController extends BaseVideoController implements Gest
             }
             mFirstTouch = false;
         }
-        // 锁定之后整段手势只执行这一个分支，中途方向变化也不切换功能。
+        // 锁定之后整段手势只执行这一个分支，扣除死区起算，避免跨越死区瞬间跳变。
         if (mChangePosition) {
-            slideToChangePosition(deltaX);
+            float effectiveDx = com.github.tvbox.osc.car.PlaybackTouchPolicy.effectiveSeekDeltaPx(deltaX, viewW);
+            slideToChangePosition(effectiveDx);
         } else if (mChangeBrightness) {
-            slideToChangeBrightness(deltaY);
+            float effectiveDy = com.github.tvbox.osc.car.PlaybackTouchPolicy.effectiveVerticalDeltaPx(deltaY, viewH);
+            slideToChangeBrightness(effectiveDy);
         } else if (mChangeVolume) {
-            slideToChangeVolume(deltaY);
+            float effectiveDy = com.github.tvbox.osc.car.PlaybackTouchPolicy.effectiveVerticalDeltaPx(deltaY, viewH);
+            slideToChangeVolume(effectiveDy);
         }
         return true;
     }
@@ -575,18 +627,101 @@ public abstract class BaseController extends BaseVideoController implements Gest
     @Override
     public boolean onTouch(View v, MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            // 手势结束：解锁主轴，下一次按下重新判定；进度只在本次锁定为 X 轴时提交。
+        int viewW = Math.max(1, getMeasuredWidth());
+        if (action == MotionEvent.ACTION_DOWN) {
+            mDownX = event.getX();
+            mDownY = event.getY();
+            mDownTimeMs = event.getEventTime();
+            mMaxMoveDistPx = 0f;
+            mLastDeltaX = 0f;
+            mMultiTouchCancelled = false;
+            mDownOnEdge = PlayerUtils.isEdge(getContext(), event);
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            // 多指/误搭掌心：立即取消本次手势，避免误拖进度或调音量。
+            mMultiTouchCancelled = true;
+            mGestureAxis = AXIS_IGNORE;
+            mChangePosition = mChangeBrightness = mChangeVolume = false;
+            mSeekPosition = -1;
+            cancelPendingCarTap();
+        } else if (action == MotionEvent.ACTION_MOVE && !mMultiTouchCancelled) {
+            float dist = (float) Math.hypot(event.getX() - mDownX, event.getY() - mDownY);
+            if (dist > mMaxMoveDistPx) {
+                mMaxMoveDistPx = dist;
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            int finishedAxis = mGestureAxis;
+            int pendingSeek = mSeekPosition;
+            float finalDeltaX = mLastDeltaX;
+            int startPos = mSeekStartPositionMs;
+            boolean wasMultiTouch = mMultiTouchCancelled;
+            boolean wasEdge = mDownOnEdge;
+            float maxMove = mMaxMoveDistPx;
+            long durationMs = event.getEventTime() - mDownTimeMs;
+
+            // 手势结束：解锁主轴，下一次按下重新判定；进度只在本次明确拖动超出死区且变化 >=2s 时提交。
             boolean commit = action == MotionEvent.ACTION_UP
-                    && mGestureAxis == AXIS_X && mSeekPosition >= 0;
-            if (commit && mControlWrapper != null) mControlWrapper.seekTo(mSeekPosition);
+                    && !wasMultiTouch
+                    && !wasEdge
+                    && finishedAxis == AXIS_X
+                    && com.github.tvbox.osc.car.PlaybackTouchPolicy.shouldCommitSeek(
+                            startPos, pendingSeek, finalDeltaX, viewW);
+            if (commit && mControlWrapper != null) {
+                mControlWrapper.seekTo(pendingSeek);
+            }
             mSeekPosition = -1;
             mGestureAxis = AXIS_NONE;
             mChangePosition = mChangeBrightness = mChangeVolume = false;
+            mMultiTouchCancelled = false;
+            mDownOnEdge = false;
             commitVolumePreference();
             stopSlide();
+            mGestureDetector.onTouchEvent(event);
+
+            if (action == MotionEvent.ACTION_UP
+                    && !wasMultiTouch
+                    && !wasEdge
+                    && finishedAxis == AXIS_NONE
+                    && com.github.tvbox.osc.car.PlaybackTouchPolicy.isForgivingTap(maxMove, durationMs, viewW)) {
+                handleForgivingCarTap(event, viewW);
+            }
+            return true;
         }
         return mGestureDetector.onTouchEvent(event);
+    }
+
+    private void handleForgivingCarTap(MotionEvent upEvent, int viewW) {
+        if (isPreviewTapMode() || isLocked()) {
+            cancelPendingCarTap();
+            onCarSingleTap();
+            return;
+        }
+        boolean doubleTapAllowed = mIsDoubleTapTogglePlayEnabled && isInPlaybackState();
+        long nowMs = upEvent.getEventTime();
+        if (doubleTapAllowed && mHasPendingSingleTap
+                && com.github.tvbox.osc.car.PlaybackTouchPolicy.isDoubleTapPair(
+                        mPendingTapX, mPendingTapY, mPendingTapUpTimeMs,
+                        mDownX, mDownY, mDownTimeMs, viewW)) {
+            cancelPendingCarTap();
+            onCarDoubleTap();
+            return;
+        }
+        if (!doubleTapAllowed || isControlBarVisible()) {
+            cancelPendingCarTap();
+            onCarSingleTap();
+            return;
+        }
+        mHasPendingSingleTap = true;
+        mPendingTapX = upEvent.getX();
+        mPendingTapY = upEvent.getY();
+        mPendingTapUpTimeMs = nowMs;
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mConfirmSingleTapRunnable);
+            mHandler.postDelayed(mConfirmSingleTapRunnable,
+                    com.github.tvbox.osc.car.PlaybackTouchPolicy.SINGLE_TAP_CONFIRM_DELAY_MS);
+        } else {
+            mHasPendingSingleTap = false;
+            onCarSingleTap();
+        }
     }
 
     private void stopSlide() {
@@ -630,6 +765,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
 
     @Override
     protected void onDetachedFromWindow() {
+        cancelPendingCarTap();
         super.onDetachedFromWindow();
         if (mHandler != null) {
             mHandler.removeCallbacksAndMessages(null);

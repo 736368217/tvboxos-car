@@ -1441,14 +1441,24 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                 +" interp="+configuration.interpolation+" maxAlpha="+VideoPostProcessPolicy.MAX_BLEND_ALPHA);
     }
     private void logFrameStats(long now) {
-        if (mStatsStartNs==0) { mStatsStartNs=now; return; }
-        long elapsed=now-mStatsStartNs;
-        if (elapsed<2_000_000_000L) return;
-        float seconds=elapsed/1_000_000_000f;
         long sourceArrivals = mSourceFrameArrivals.get();
         long missedArrivals = mMissedFrameArrivals.get();
-        mSourceFps=(sourceArrivals-mStatsSource)/seconds;
-        mOutputFps=(mOutputFrames-mStatsOutput)/seconds;
+        if (mStatsStartNs == 0) {
+            mStatsStartNs = now;
+            mStatsSource = sourceArrivals;
+            mStatsOutput = mOutputFrames;
+            mStatsMixed = mMixedOutputs;
+            mStatsMissed = missedArrivals;
+            mStatsDrawTotalNs = 0;
+            mStatsDrawMaxNs = 0;
+            mStatsDrawCount = 0;
+            return;
+        }
+        long elapsed = now - mStatsStartNs;
+        if (elapsed < 2_000_000_000L) return;
+        float seconds = elapsed / 1_000_000_000f;
+        mSourceFps = Math.max(0f, (sourceArrivals - mStatsSource) / seconds);
+        mOutputFps = Math.max(0f, (mOutputFrames - mStatsOutput) / seconds);
         float drawAvgMs = mStatsDrawCount > 0 ? (mStatsDrawTotalNs / (float) mStatsDrawCount) / 1_000_000f : 0f;
         float drawMaxMs = mStatsDrawMaxNs / 1_000_000f;
         Log.i(TAG, String.format(java.util.Locale.US,
