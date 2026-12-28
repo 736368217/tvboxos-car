@@ -113,7 +113,12 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private int mFboWidth, mFboHeight, mFailedWidth, mFailedHeight;
     private int mCurrentIndex, mPreviousIndex;
     private int mViewportWidth, mViewportHeight;
-    private int cPosition, cCoordinate, cMatrix, cSat, cCon, cBri, cRgb;
+    private int cPosition, cCoordinate, cMatrix, cSat, cCon, cBri, cRgb, cUvBounds, cDeband, cDither;
+    private final float[] mDebandBounds = new float[4];
+    private final float[] mDebandParams = new float[4];
+    private VideoShaders.RenderTargetCaps mTargetCaps =
+            new VideoShaders.RenderTargetCaps(VideoShaders.FBO_RGBA8, VideoShaders.FBO_RGBA8);
+    private int mEglContextVersion = 2;
     private int oPosition, oCoordinate, oViewport, oParams;
     private long mSourceFrames, mOutputFrames, mMixedOutputs;
     private volatile float mSourceFps, mOutputFps;
@@ -191,6 +196,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
 
         @Override public EGLContext createContext(EGL10 egl, EGLDisplay display, EGLConfig config) {
             mConfig = config;
+            EGLContext ctx3 = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT,
+                    new int[]{0x3098, 3, EGL10.EGL_NONE});
+            if (ctx3 != null && ctx3 != EGL10.EGL_NO_CONTEXT) {
+                mEglContextVersion = 3;
+                return ctx3;
+            }
+            mEglContextVersion = 2;
             return egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT,
                     new int[]{0x3098, 2, EGL10.EGL_NONE});
         }
@@ -597,6 +609,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mFailedWidth = mFailedHeight = 0;
         mPostProcessSupported = false;
         mDrawConfiguration = null;
+        mTargetCaps = VideoShaders.probeRenderTargetCaps();
         mColourProgram = VideoShaders.createProgram(VideoShaders.OES_VERTEX, VideoShaders.colourFragment(true));
         if (mColourProgram == 0) {
             mPostProcessFailure = "OES shader 编译或链接失败";
@@ -609,6 +622,9 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         cCon = GLES20.glGetUniformLocation(mColourProgram, "uCon");
         cBri = GLES20.glGetUniformLocation(mColourProgram, "uBri");
         cRgb = GLES20.glGetUniformLocation(mColourProgram, "uRgb");
+        cUvBounds = GLES20.glGetUniformLocation(mColourProgram, "uUvBounds");
+        cDeband = GLES20.glGetUniformLocation(mColourProgram, "uDeband");
+        cDither = GLES20.glGetUniformLocation(mColourProgram, "uDither");
         GLES20.glUseProgram(mColourProgram);
         GLES20.glUniform1i(GLES20.glGetUniformLocation(mColourProgram, "uTexture"), 0);
         // 原 2 帧基线管线：首帧只编译基础色域 + 基线输出 2 个程序；2/3 档 shader 按需懒编译。
@@ -643,8 +659,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             }
         }
         createProducerSurface();
-        Log.i(TAG, "GL ready version=" + GLES20.glGetString(GLES20.GL_VERSION)
-                + " renderer=" + GLES20.glGetString(GLES20.GL_RENDERER));
+        Log.i(TAG, "GL ready eglVer=" + mEglContextVersion
+                + " version=" + GLES20.glGetString(GLES20.GL_VERSION)
+                + " renderer=" + GLES20.glGetString(GLES20.GL_RENDERER)
+                + " targets=" + mTargetCaps.summary);
         logConfiguration();
         updateRenderMode();
     }
@@ -1001,25 +1019,34 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mValidFrames = 0;
         mHasPrevious = false;
         mTiming.reset();
+        int bpp = VideoShaders.RenderTargetCaps.bytesPerPixel(mTargetCaps.rgbaFormat);
         Log.i(TAG, "FBO ring allocated " + RING + "x " + width + "x" + height
-                + " + synth, bytes=" + (VideoPostProcessPolicy.frameBufferBytes(width, height) * 3));
+                + " + synth fmt=" + VideoShaders.RenderTargetCaps.formatName(mTargetCaps.rgbaFormat)
+                + " bytes=" + ((long) width * height * bpp * (RING + 1)));
         return true;
     }
 
     private boolean createTarget(int texture, int fbo, int width, int height) {
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo);
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                GLES20.GL_TEXTURE_2D, texture, 0);
-        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
-        int error = GLES20.glGetError();
-        return status == GLES20.GL_FRAMEBUFFER_COMPLETE && error == GLES20.GL_NO_ERROR;
+        return createTargetWithFormat(texture, fbo, width, height, mTargetCaps.rgbaFormat);
+    }
+
+    private boolean createLumaTarget(int texture, int fbo, int width, int height) {
+        return createTargetWithFormat(texture, fbo, width, height, mTargetCaps.lumaFormat);
+    }
+
+    private boolean createTargetWithFormat(int texture, int fbo, int width, int height, int preferredFormat) {
+        if (preferredFormat != VideoShaders.FBO_RGBA8) {
+            if (VideoShaders.allocateColorTarget(texture, fbo, width, height, preferredFormat)) {
+                return true;
+            }
+            if (preferredFormat == VideoShaders.FBO_GLES3_R16F && mTargetCaps.hasHalfFloatRgba()
+                    && VideoShaders.allocateColorTarget(texture, fbo, width, height, mTargetCaps.rgbaFormat)) {
+                return true;
+            }
+            Log.w(TAG, "FBO " + width + "x" + height + " "
+                    + VideoShaders.RenderTargetCaps.formatName(preferredFormat) + " failed; retrying RGBA8");
+        }
+        return VideoShaders.allocateColorTarget(texture, fbo, width, height, VideoShaders.FBO_RGBA8);
     }
     private void failFrameBuffers(int width,int height,String reason) {
         releaseFrameBuffers();
@@ -1037,6 +1064,16 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         GLES20.glUniformMatrix4fv(cMatrix,1,false,mTextureMatrix,0);
         GLES20.glUniform1f(cSat,p.saturation); GLES20.glUniform1f(cCon,p.contrast);
         GLES20.glUniform1f(cBri,p.brightness); GLES20.glUniform3f(cRgb,p.red,p.green,p.blue);
+        VideoShaders.computeDebandUniforms(mTextureMatrix, mVideoWidth, mVideoHeight, mDebandBounds, mDebandParams);
+        if (cUvBounds >= 0) {
+            GLES20.glUniform4f(cUvBounds, mDebandBounds[0], mDebandBounds[1], mDebandBounds[2], mDebandBounds[3]);
+        }
+        if (cDeband >= 0) {
+            GLES20.glUniform4f(cDeband, mDebandParams[0], mDebandParams[1], mDebandParams[2], mDebandParams[3]);
+        }
+        if (cDither >= 0) {
+            GLES20.glUniform1f(cDither, framebuffer == 0 ? 1f : 0f);
+        }
         drawQuad(cPosition,cCoordinate);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,0);
     }
@@ -1162,7 +1199,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             mFlowTexture = 0;
             return false;
         }
-        Log.i(TAG, "vram_alloc flow " + FLOW_W + "x" + FLOW_H + " = " + (FLOW_W * FLOW_H * 4 / 1048576f) + " MB");
+        int bpp = VideoShaders.RenderTargetCaps.bytesPerPixel(mTargetCaps.rgbaFormat);
+        Log.i(TAG, "vram_alloc flow " + FLOW_W + "x" + FLOW_H
+                + " fmt=" + VideoShaders.RenderTargetCaps.formatName(mTargetCaps.rgbaFormat)
+                + " = " + ((long) FLOW_W * FLOW_H * bpp / 1048576f) + " MB");
         return true;
     }
 
@@ -1193,7 +1233,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             mDstH = 0;
             return false;
         }
-        Log.i(TAG, "vram_alloc sr_dst " + w + "x" + h + " = " + (w * h * 4 / 1048576f) + " MB");
+        int bpp = VideoShaders.RenderTargetCaps.bytesPerPixel(mTargetCaps.rgbaFormat);
+        Log.i(TAG, "vram_alloc sr_dst " + w + "x" + h
+                + " fmt=" + VideoShaders.RenderTargetCaps.formatName(mTargetCaps.rgbaFormat)
+                + " = " + ((long) w * h * bpp / 1048576f) + " MB");
         return true;
     }
 
@@ -1364,7 +1407,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mSrcLumaFbo = f[0];
         mSrcLumaW = w;
         mSrcLumaH = h;
-        boolean ok = createTarget(mSrcLumaTexture, mSrcLumaFbo, w, h);
+        boolean ok = createLumaTarget(mSrcLumaTexture, mSrcLumaFbo, w, h);
         if (!ok) {
             if (mSrcLumaFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mSrcLumaFbo}, 0);
             if (mSrcLumaTexture != 0) GLES20.glDeleteTextures(1, new int[]{mSrcLumaTexture}, 0);
@@ -1374,7 +1417,10 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             mSrcLumaH = 0;
             return false;
         }
-        Log.i(TAG, "vram_alloc src_luma " + w + "x" + h + " = " + (w * h * 4 / 1048576f) + " MB");
+        int bpp = VideoShaders.RenderTargetCaps.bytesPerPixel(mTargetCaps.lumaFormat);
+        Log.i(TAG, "vram_alloc src_luma " + w + "x" + h
+                + " fmt=" + VideoShaders.RenderTargetCaps.formatName(mTargetCaps.lumaFormat)
+                + " = " + ((long) w * h * bpp / 1048576f) + " MB");
         return true;
     }
 
@@ -1383,11 +1429,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mAnimeTried) return false;
         mAnimeTried = true;
         if (getContext() == null) return false;
-        mAnimePipeline = MpvHookPipeline.load(getContext(), "shaders/acnet_f8b4_hdn.glsl");
+        mAnimePipeline = MpvHookPipeline.load(getContext(), "shaders/acnet_f8b4_hdn.glsl", mTargetCaps);
         if (mAnimePipeline == null) {
             Log.w(TAG, "ANIME_MODEL_UNAVAILABLE shaders/acnet_f8b4_hdn.glsl; SR tier 3 falls back to FSR");
         } else {
-            Log.i(TAG, "ANIME_MODEL_READY passes=" + mAnimePipeline.passCount());
+            Log.i(TAG, "ANIME_MODEL_READY passes=" + mAnimePipeline.passCount()
+                    + " halfFloat=" + mAnimePipeline.isHalfFloatActive()
+                    + " " + mAnimePipeline.targetCapsSummary());
         }
         return mAnimePipeline != null;
     }

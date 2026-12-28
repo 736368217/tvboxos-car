@@ -22,6 +22,7 @@ public final class MpvHookShaderCompiler {
         public final List<String> binds = new ArrayList<>();
         public int scaleX = 1;
         public int scaleY = 1;
+        public int components = 4;
         public int program;
         public String fragmentShaderSource;
     }
@@ -57,8 +58,14 @@ public final class MpvHookShaderCompiler {
                 if (line.contains("2 *")) current.scaleX = 2;
             } else if (line.startsWith("//!HEIGHT")) {
                 if (line.contains("2 *")) current.scaleY = 2;
+            } else if (line.startsWith("//!COMPONENTS")) {
+                try {
+                    int c = Integer.parseInt(line.substring(13).trim());
+                    if (c >= 1 && c <= 4) current.components = c;
+                } catch (NumberFormatException ignored) {
+                }
             } else if (line.startsWith("//!")) {
-                // //!WHEN / //!COMPONENTS 等：条件恒成立，分量数对 RGBA8 目标无影响
+                // //!WHEN 等：条件恒成立
             } else {
                 body.append(rawLine).append('\n');
             }

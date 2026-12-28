@@ -139,6 +139,7 @@ public final class VideoDocShaders {
 
     public static final String FSR_RCAS = HEADER
             + "uniform sampler2D uEasuTex;\nuniform vec2 uInvDstSize;\nuniform float uSharpnessStop;\n"
+            + VideoShaders.DITHER_HELPER
             + "#define FSR_RCAS_LIMIT (0.25 - (1.0/16.0))\n"
             + "void main(){vec3 b=texture2D(uEasuTex,vTexCoord+vec2(0.0,-uInvDstSize.y)).rgb;"
             + "vec3 d=texture2D(uEasuTex,vTexCoord+vec2(-uInvDstSize.x,0.0)).rgb;"
@@ -155,20 +156,24 @@ public final class VideoDocShaders {
             + "vec3 lobeRGB=max(-hitMin,hitMax);"
             + "float lobe=max(-FSR_RCAS_LIMIT,min(max(lobeRGB.r,max(lobeRGB.g,lobeRGB.b)),0.0))*exp2(-clamp(uSharpnessStop,0.0,2.0))*nz;"
             + "vec3 res=(lobe*(b+d+f+h)+e)/(4.0*lobe+1.0);"
-            + "gl_FragColor=vec4(clamp(res,0.0,1.0),1.0);}\n";
+            + "gl_FragColor=ditherOut(clamp(res,0.0,1.0));}\n";
 
     /**
      * 动漫档合成：CNN 只重建亮度（ACNet 的 hook 输出是单分量 luma，与 mpv 里
-     * LUMA hook 一致），色度沿用源的双线性放大，按亮度比例回填，避免偏色。
+     * LUMA hook 一致）。采用 Rec.709 YUV 加法亮度替换（与 mpv 一致），仅在暗线条大幅压暗时
+     * 温和收敛色度避免 4:2:0 色边，彻底杜绝旧版 ny/max(sy,0.004) 放大暗部色度块与噪点；
+     * 最终上屏前施加三角分布蓝噪抖动，消除 8-bit 屏幕回量化色带。
      */
     public static final String ANIME_COMPOSITE = HEADER
             + "uniform sampler2D uLumaTex;\nuniform sampler2D uSrcTex;\n"
+            + VideoShaders.DITHER_HELPER
             + "void main(){vec3 s=texture2D(uSrcTex,vTexCoord).rgb;"
-            // Rec.709 luma，与喂给网络的 LUMA 平面一致
             + "float sy=dot(s,vec3(0.2126,0.7152,0.0722));"
             + "float ny=texture2D(uLumaTex,vTexCoord).r;"
-            + "float k=ny/max(sy,0.004);"
-            + "gl_FragColor=vec4(clamp(s*clamp(k,0.25,4.0),0.0,1.0),1.0);}\n";
+            + "vec3 chroma=s-vec3(sy);"
+            + "float cs=(ny<sy)?clamp((ny+0.03)/(sy+0.03),0.25,1.0):1.0;"
+            + "vec3 outRgb=clamp(vec3(ny)+chroma*cs,0.0,1.0);"
+            + "gl_FragColor=ditherOut(outRgb);}\n";
 
     /**
      * 亮度预滤波：ACNet 之类的 mpv LUMA hook 模型拿的是「亮度平面」（单通道），

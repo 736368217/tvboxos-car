@@ -16,11 +16,16 @@ import okhttp3.Dns;
 import xyz.doikki.videoplayer.exo.SmartMediaDns;
 
 /**
- * Host regression tests for r125:
- * 1) Car-grade damped ("钝化") playback touch & gesture policy (high deadzone, forgiving tap/double-tap,
- *    control-bar swipe suppression, SeekBar stray-tap rejection, button hit-slop & debounce).
- * 2) SmartMediaDns 10-minute Fake-IP DoH persistence + evictHostPreservingFakeIpFallback() for HLS recovery.
- * 3) GlEnhanceRenderView logFrameStats baseline sync fix (no 11,000+ fps spike after resume).
+ * Host regression tests for r125/r126:
+ * 1) Balanced car playback touch & gesture policy:
+ *    - Horizontal seek deadzone (~81px) prevents shaky taps from dragging timeline.
+ *    - Vertical volume deadzone (~49px) + 1.25x dominance + non-sticky early diagonal keeps
+ *      right-hand vertical volume swipes responsive even when control bar is open.
+ *    - Double-tap works whether control bar is open or closed, and pause-pill appear guard
+ *      blocks residual double-tap bounce.
+ *    - Button hit-slop (48px), anti-bounce debounce (280ms), SeekBar stray-tap guard.
+ * 2) SmartMediaDns 10-minute Fake-IP DoH persistence + evictHostPreservingFakeIpFallback().
+ * 3) GlEnhanceRenderView logFrameStats baseline sync fix.
  */
 public final class PlaybackTouchPolicyHostTest {
 
@@ -28,8 +33,8 @@ public final class PlaybackTouchPolicyHostTest {
     private static final List<String> failures = new ArrayList<>();
 
     public static void main(String[] args) throws Exception {
-        testDampedGestureDeadzones();
-        testForgivingTapAndDoubleTap();
+        testBalancedGestureDeadzonesAndRightHandVolumeArc();
+        testForgivingTapDoubleTapAndPausePillGuard();
         testButtonSlopDebounceAndSeekBarGuard();
         testSmartMediaDnsFakeIpStickyAndEvictPreserve();
 
@@ -44,71 +49,82 @@ public final class PlaybackTouchPolicyHostTest {
         }
     }
 
-    private static void testDampedGestureDeadzones() {
+    private static void testBalancedGestureDeadzonesAndRightHandVolumeArc() {
         final int W = 2880, H = 1620;
-        check(PlaybackTouchPolicy.seekSlopPx(W) >= 100, "2880px horizontal seek deadzone must be >=100px");
-        check(PlaybackTouchPolicy.verticalSlopPx(H) >= 80, "1620px vertical deadzone must be >=80px");
+        int seekSlop = PlaybackTouchPolicy.seekSlopPx(W);
+        int vertSlop = PlaybackTouchPolicy.verticalSlopPx(H);
+        check(seekSlop >= 75 && seekSlop <= 90, "2880px horizontal seek deadzone balanced ~81px, got " + seekSlop);
+        check(vertSlop >= 45 && vertSlop <= 56, "1620px vertical volume deadzone responsive ~49px, got " + vertSlop);
 
-        // Shaky car tap slipping 20..80 px horizontally must NEVER lock X seek axis!
+        // Shaky car taps slipping 20..70 px horizontally must NEVER lock X seek axis!
         check(PlaybackTouchPolicy.decideAxis(25, 5, W, H, true, false) == GestureAxis.NONE,
                 "25px slip must stay NONE");
         check(PlaybackTouchPolicy.decideAxis(65, 10, W, H, true, false) == GestureAxis.NONE,
-                "65px slip must stay NONE (not seek!)");
-        check(PlaybackTouchPolicy.decideAxis(-95, 10, W, H, true, false) == GestureAxis.NONE,
-                "95px slip still under 104px seek deadzone");
+                "65px slip must stay NONE (never seek)");
+        check(PlaybackTouchPolicy.decideAxis(-75, 10, W, H, true, false) == GestureAxis.NONE,
+                "75px slip still under 81px seek deadzone");
 
-        // Deliberate horizontal swipe >104px with >=1.6x dominance locks X.
-        check(PlaybackTouchPolicy.decideAxis(140, 20, W, H, true, false) == GestureAxis.X,
-                "deliberate 140px horizontal swipe locks X");
-        check(PlaybackTouchPolicy.decideAxis(-160, 15, W, H, true, false) == GestureAxis.X,
-                "deliberate -160px horizontal swipe locks X");
+        // Deliberate horizontal swipe >81px with >=1.4x dominance locks X.
+        check(PlaybackTouchPolicy.decideAxis(120, 20, W, H, true, false) == GestureAxis.X,
+                "deliberate 120px horizontal swipe locks X");
+        check(PlaybackTouchPolicy.decideAxis(-140, 15, W, H, true, false) == GestureAxis.X,
+                "deliberate -140px horizontal swipe locks X");
 
-        // Sloppy diagonal (e.g. 130px X, 95px Y) ignored instead of accidental seek!
-        check(PlaybackTouchPolicy.decideAxis(130, 95, W, H, true, false) == GestureAxis.IGNORE,
-                "ambiguous diagonal swipe must be ignored");
+        // Right-hand vertical volume swipe MUST work cleanly, EVEN when bottom control bar is visible!
+        check(PlaybackTouchPolicy.decideAxis(10, 65, W, H, true, false) == GestureAxis.Y,
+                "65px vertical volume swipe locks Y immediately");
+        check(PlaybackTouchPolicy.decideAxis(15, 70, W, H, true, true) == GestureAxis.Y,
+                "vertical volume swipe MUST still work when control bar is visible (r126 fix)");
+        check(PlaybackTouchPolicy.decideAxis(-35, 65, W, H, true, true) == GestureAxis.Y,
+                "tilted right-hand vertical arc (dx=-35, dy=65) locks Y");
 
-        // Deliberate vertical swipe >81px locks Y.
-        check(PlaybackTouchPolicy.decideAxis(15, 110, W, H, true, false) == GestureAxis.Y,
-                "deliberate 110px vertical swipe locks Y");
+        // Early slightly-diagonal start (dx=55, dy=60) MUST stay NONE (not permanently IGNORE!)
+        // so as the stroke continues vertically (dx=60, dy=110) it still catches Y!
+        check(PlaybackTouchPolicy.decideAxis(55, 60, W, H, true, false) == GestureAxis.NONE,
+                "early diagonal arc stays NONE instead of prematurely locking IGNORE");
+        check(PlaybackTouchPolicy.decideAxis(60, 110, W, H, true, false) == GestureAxis.Y,
+                "diagonal arc straightening vertically then catches Y");
 
-        // When bottom control bar is visible, background swipe gestures are suppressed!
-        check(PlaybackTouchPolicy.decideAxis(300, 0, W, H, true, true) == GestureAxis.IGNORE,
-                "controls visible must suppress horizontal seek swipe");
-        check(PlaybackTouchPolicy.decideAxis(0, 250, W, H, true, true) == GestureAxis.IGNORE,
-                "controls visible must suppress vertical volume swipe");
+        // Only a genuinely huge pure 45-deg diagonal (>=220px) abandons as IGNORE.
+        check(PlaybackTouchPolicy.decideAxis(230, 225, W, H, true, false) == GestureAxis.IGNORE,
+                "huge ambiguous 45-deg drag (>=220px) is ignored");
 
         // Deadzone subtraction starts smoothly at 0 without abrupt jump.
-        check(PlaybackTouchPolicy.effectiveSeekDeltaPx(104, W) == 0f, "at exact deadzone effective delta is 0");
-        check(Math.abs(PlaybackTouchPolicy.effectiveSeekDeltaPx(204, W) - 100f) < 1f, "beyond deadzone subtracts slop");
-        check(Math.abs(PlaybackTouchPolicy.effectiveSeekDeltaPx(-204, W) + 100f) < 1f, "negative swipe subtracts slop");
+        check(PlaybackTouchPolicy.effectiveSeekDeltaPx(seekSlop, W) == 0f, "at exact seek deadzone effective delta is 0");
+        check(Math.abs(PlaybackTouchPolicy.effectiveSeekDeltaPx(seekSlop + 100, W) - 100f) < 1f, "beyond deadzone subtracts slop");
+        check(PlaybackTouchPolicy.effectiveVerticalDeltaPx(vertSlop, H) == 0f, "at exact vert deadzone effective delta is 0");
 
         // Minimum seek commit guard: borderline micro-slip does NOT commit seekTo!
-        check(!PlaybackTouchPolicy.shouldCommitSeek(60_000, 61_000, 110f, W),
-                "borderline 1s / 110px seek must not commit");
-        check(PlaybackTouchPolicy.shouldCommitSeek(60_000, 68_000, 160f, W),
-                "deliberate 8s / 160px seek commits");
+        check(!PlaybackTouchPolicy.shouldCommitSeek(60_000, 60_800, seekSlop + 5f, W),
+                "borderline 0.8s seek must not commit");
+        check(PlaybackTouchPolicy.shouldCommitSeek(60_000, 66_000, seekSlop + 60f, W),
+                "deliberate 6s seek commits");
     }
 
-    private static void testForgivingTapAndDoubleTap() {
+    private static void testForgivingTapDoubleTapAndPausePillGuard() {
         final int W = 2880;
-        // Bumpy-road tap slipping 45px in 180ms MUST still register as a tap!
+        // Bumpy-road tap slipping 45px in 180ms or slow 550ms glancing tap MUST register!
         check(PlaybackTouchPolicy.isForgivingTap(45f, 180L, W), "45px slip in 180ms is a forgiving tap");
-        check(PlaybackTouchPolicy.isForgivingTap(70f, 350L, W), "70px slip in 350ms is a forgiving tap");
-        // Long hold or huge drag is NOT a tap.
-        check(!PlaybackTouchPolicy.isForgivingTap(120f, 150L, W), "120px move is not a tap");
-        check(!PlaybackTouchPolicy.isForgivingTap(10f, 600L, W), "600ms hold is not a tap");
+        check(PlaybackTouchPolicy.isForgivingTap(20f, 550L, W), "slow 550ms glancing tap registers");
+        check(!PlaybackTouchPolicy.isForgivingTap(90f, 150L, W), "90px move is not a tap");
+        check(!PlaybackTouchPolicy.isForgivingTap(10f, 800L, W), "800ms hold is not a tap");
 
-        // Forgiving double-tap in moving car (two taps 95px apart, 260ms gap) succeeds!
-        check(PlaybackTouchPolicy.isDoubleTapPair(1400f, 800f, 1000L, 1480f, 850f, 1260L, W),
-                "double tap 94px apart within 260ms succeeds");
+        // Forgiving double-tap in moving car (two taps 95px apart, 220ms gap) succeeds!
+        check(PlaybackTouchPolicy.isDoubleTapPair(1400f, 800f, 1000L, 1480f, 850f, 1220L, W),
+                "double tap 94px apart within 220ms succeeds");
         check(!PlaybackTouchPolicy.isDoubleTapPair(1400f, 800f, 1000L, 1700f, 800f, 1200L, W),
                 "taps 300px apart do not pair as double-tap");
         check(!PlaybackTouchPolicy.isDoubleTapPair(1400f, 800f, 1000L, 1410f, 810f, 1500L, W),
                 "taps 500ms apart do not pair as double-tap");
+
+        // Pause pill appear guard: residual tap 129ms after pause blocked, 400ms allowed!
+        check(!PlaybackTouchPolicy.isPausePillClickAllowed(10_000L, 10_129L),
+                "residual tap 129ms after pause pill appears must be ignored");
+        check(PlaybackTouchPolicy.isPausePillClickAllowed(10_000L, 10_400L),
+                "deliberate tap 400ms after pause pill appears resumes playback");
     }
 
     private static void testButtonSlopDebounceAndSeekBarGuard() {
-        // Button forgiving hit slop: 35px outside 120x110 button still counts as inside!
         check(PlaybackTouchPolicy.isInsideForgivingBounds(-35f, 50f, 120, 110, PlaybackTouchPolicy.BUTTON_HIT_SLOP_PX),
                 "35px outside left edge still inside forgiving bounds");
         check(PlaybackTouchPolicy.isInsideForgivingBounds(150f, 140f, 120, 110, PlaybackTouchPolicy.BUTTON_HIT_SLOP_PX),
@@ -116,21 +132,18 @@ public final class PlaybackTouchPolicyHostTest {
         check(!PlaybackTouchPolicy.isInsideForgivingBounds(200f, 50f, 120, 110, PlaybackTouchPolicy.BUTTON_HIT_SLOP_PX),
                 "80px outside button rejected");
 
-        // Anti-bounce 350ms debounce
+        // Anti-bounce 280ms debounce
         check(PlaybackTouchPolicy.isDebounceAllowed(0L, 1000L), "first click allowed");
-        check(!PlaybackTouchPolicy.isDebounceAllowed(1000L, 1200L), "200ms bounce rejected");
-        check(PlaybackTouchPolicy.isDebounceAllowed(1000L, 1360L), "360ms deliberate click allowed");
+        check(!PlaybackTouchPolicy.isDebounceAllowed(1000L, 1180L), "180ms bounce rejected");
+        check(PlaybackTouchPolicy.isDebounceAllowed(1000L, 1300L), "300ms deliberate click allowed");
 
         // SeekBar anti-stray-tap guard:
-        // Stray graze at x=1800 when thumb is at x=400 with 10px move -> REJECTED!
         check(!PlaybackTouchPolicy.shouldAcceptSeekBarTouch(1800f, 1810f, 400f),
                 "stray graze far from SeekBar thumb must be ignored");
-        // Grabbing near thumb (x=450 when thumb=400) -> ACCEPTED immediately!
         check(PlaybackTouchPolicy.shouldAcceptSeekBarTouch(450f, 452f, 400f),
                 "touch within 96px of SeekBar thumb accepted immediately");
-        // Deliberate horizontal drag far from thumb (>=36px) -> ACCEPTED!
-        check(PlaybackTouchPolicy.shouldAcceptSeekBarTouch(1800f, 1845f, 400f),
-                "deliberate 45px drag on SeekBar track accepted");
+        check(PlaybackTouchPolicy.shouldAcceptSeekBarTouch(1800f, 1835f, 400f),
+                "deliberate 35px drag on SeekBar track accepted");
     }
 
     private static void testSmartMediaDnsFakeIpStickyAndEvictPreserve() throws Exception {
@@ -150,18 +163,15 @@ public final class PlaybackTouchPolicyHostTest {
         };
 
         SmartMediaDns dns = new SmartMediaDns(primary, doh, now::get);
-        // Simulate dead Clash Fake-IP failure
         dns.reportFailure("akua.girigirilove.com", "198.18.0.196");
         check(dns.hasActiveFallback("akua.girigirilove.com"), "Fake-IP failure activates DoH fallback");
 
-        // 5 minutes later (past old 60s timeout!) -> must STILL route via DoH, not hit 198.18.0.196!
         now.addAndGet(5 * 60_000L);
         List<InetAddress> res5m = dns.lookup("akua.girigirilove.com");
         check(res5m.size() == 1 && "104.21.10.20".equals(res5m.get(0).getHostAddress()),
                 "Fake-IP DoH fallback stays active at 5 minutes");
         check(primaryCalls.get() == 0, "must not query dead Fake-IP primary during 10-min cooldown");
 
-        // Automatic HLS stall recovery calls evictHostPreservingFakeIpFallback() -> must NOT wipe DoH fallback!
         dns.evictHostPreservingFakeIpFallback("akua.girigirilove.com");
         check(dns.hasActiveFallback("akua.girigirilove.com"),
                 "evictHostPreservingFakeIpFallback must preserve active Fake-IP DoH fallback");
@@ -170,7 +180,6 @@ public final class PlaybackTouchPolicyHostTest {
                 "after stall recovery flush, still resolves real DoH IP instead of dead Fake-IP");
         check(primaryCalls.get() == 0, "stall recovery flush must never bounce back to dead Fake-IP");
 
-        // Successful DoH connect slides the 10-minute window forward!
         dns.reportSuccess("akua.girigirilove.com", "104.21.10.20");
         now.addAndGet(8 * 60_000L);
         check(dns.hasActiveFallback("akua.girigirilove.com"),
@@ -183,12 +192,17 @@ public final class PlaybackTouchPolicyHostTest {
         check(base.contains("PlaybackTouchPolicy.isForgivingTap"), "BaseController must use forgiving tap recovery");
         check(base.contains("PlaybackTouchPolicy.shouldCommitSeek"), "BaseController must guard swipe seek commits");
         check(base.contains("setOnDoubleTapListener(null)"), "BaseController must disable brittle stock double-tap");
+        check(!base.contains("&& !isControlBarVisible()"),
+                "BaseController.canHandleGesture must NOT block volume/seek gestures when control bar is open");
+        check(!base.contains("if (!doubleTapAllowed || isControlBarVisible())"),
+                "BaseController must NOT disable double-tap-to-pause when control bar is open");
 
         String vod = read(root.resolve("app/src/main/java/com/github/tvbox/osc/player/controller/VodController.java"));
         check(vod.contains("installCarButtonTouch"), "VodController must install forgiving car button touch");
         check(vod.contains("requestDisallowInterceptTouchEvent(true)"),
                 "VodController car button touch must guard against HorizontalScrollView stealing shaky taps");
         check(vod.contains("installDampedSeekBarTouch"), "VodController must install damped SeekBar touch");
+        check(vod.contains("isPausePillClickAllowed"), "VodController must guard newly popped pause pill");
 
         String gl = read(root.resolve("player/src/main/java/xyz/doikki/videoplayer/render/GlEnhanceRenderView.java"));
         check(gl.contains("mStatsOutput = mOutputFrames;") && gl.contains("mStatsMixed = mMixedOutputs;"),

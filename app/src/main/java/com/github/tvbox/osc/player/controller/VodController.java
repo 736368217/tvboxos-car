@@ -161,6 +161,13 @@ public class VodController extends BaseController {
     }
 
     @Override
+    protected void onGestureSlideStarted() {
+        if (isBottomVisible()) {
+            hideBottom();
+        }
+    }
+
+    @Override
     public boolean onDown(MotionEvent e) {
         portraitEpisodeSwipeTriggered = false;
         return super.onDown(e);
@@ -243,6 +250,7 @@ public class VodController extends BaseController {
     private static final long STALL_SWITCH_LINE_DELAY_MS = 10_000L;
     private boolean mIsBufferingState = false;
     private long mBufferingStartMs = 0L;
+    private long mPausedOverlayShownAtMs = 0L;
     private int mSeekStartPosition = 0;
     TextView mPlayerScaleBtn;
     TextView mPlayerSpeedBtn;
@@ -920,7 +928,9 @@ public class VodController extends BaseController {
         }
         if (mPausePlayPill != null) {
             mPausePlayPill.setOnClickListener(v -> {
-                if (!previewMode && !isLocked() && isInPlaybackState()) {
+                if (!previewMode && !isLocked() && isInPlaybackState()
+                        && com.github.tvbox.osc.car.PlaybackTouchPolicy.isPausePillClickAllowed(
+                                mPausedOverlayShownAtMs, android.os.SystemClock.uptimeMillis())) {
                     togglePlay();
                 }
             });
@@ -1064,6 +1074,13 @@ public class VodController extends BaseController {
         installCarButtonTouch(mMoreBtn, true);
         installCarButtonTouch(mCarVideoBtn, true);
         installCarButtonTouch(mCarSrBtn, true);
+        installCarButtonTouch(mPlayerScaleBtn, true);
+        installCarButtonTouch(mPlayerTimeStartBtn, true);
+        installCarButtonTouch(mPlayerTimeSkipBtn, true);
+        installCarButtonTouch(mPlayerTimeResetBtn, true);
+        installCarButtonTouch(mPlayerRetry, true);
+        installCarButtonTouch(mZimuBtn, true);
+        installCarButtonTouch(mScreenDisplay, true);
         OnTouchListener resetTimerOnTouch = (v, event) -> {
             resetAutoHideTimer();
             return false;
@@ -2360,6 +2377,7 @@ public class VodController extends BaseController {
                 if (isBottomVisible()) {
                     hideBottom();
                 }
+                mPausedOverlayShownAtMs = SystemClock.uptimeMillis();
                 showPauseRoot();
                 mPlayTitle.setVisibility(VISIBLE);
                 break;

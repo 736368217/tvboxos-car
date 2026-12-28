@@ -58,6 +58,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
     private long mDownTimeMs;
     private float mMaxMoveDistPx;
     private float mLastDeltaX;
+    private float mLastDeltaY;
     private int mSeekStartPositionMs;
     private boolean mMultiTouchCancelled;
     private boolean mDownOnEdge;
@@ -341,12 +342,17 @@ public abstract class BaseController extends BaseVideoController implements Gest
         return false;
     }
 
+    /** Called once a video-area swipe (volume/brightness/seek) locks its axis. */
+    protected void onGestureSlideStarted() {
+    }
+
     protected boolean canHandleGesture(MotionEvent event) {
+        // 不再因底部控制栏可见而屏蔽视频空白区手势：底栏本身消费自身触摸，
+        // 用户在底栏打开状态下于右侧上下滑动调音量必须始终可用（修复 r125 实车 12-27 调音量失灵）。
         return isInPlaybackState()
                 && mIsGestureEnabled
                 && mCanSlide
                 && !isLocked()
-                && !isControlBarVisible()
                 && !PlayerUtils.isEdge(getContext(), event);
     }
 
@@ -375,6 +381,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
         mDownX = e.getX();
         mDownY = e.getY();
         mLastDeltaX = 0f;
+        mLastDeltaY = 0f;
         mSeekStartPositionMs = mControlWrapper == null ? 0 : PlayerUtils.safeTimeMs(mControlWrapper.getCurrentPosition());
         mVolumeStart = clampVolume(mAppVolume);
         return true;
@@ -430,11 +437,12 @@ public abstract class BaseController extends BaseVideoController implements Gest
     @Override
     public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
         if (mMultiTouchCancelled || e1 == null || e2 == null || !canHandleGesture(e1)) return true;
-        // 车机钝化策略：高死区（横滑 ~104px / 竖滑 ~81px @ 2880x1620）+ 1.6x 强主轴占优，
-        // 避免车内轻点暂停/呼出控制栏时因手指轻微抖动误触发进度拖动。
+        // 车机平衡钝化策略：横向进度死区 ~81px 防轻点误拖，纵向音量死区 ~49px 保持顺手，
+        // 起始微斜保持待定不提前锁死 IGNORE。
         float deltaX = mDownX - e2.getX();
         float deltaY = mDownY - e2.getY();
         mLastDeltaX = deltaX;
+        mLastDeltaY = deltaY;
         int viewW = Math.max(1, getMeasuredWidth());
         int viewH = Math.max(1, getMeasuredHeight());
         if (mGestureAxis == AXIS_NONE) {
@@ -463,6 +471,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
                 if (!mChangeBrightness && !mChangeVolume) mGestureAxis = AXIS_IGNORE;
             }
             if (mChangePosition || mChangeBrightness || mChangeVolume) {
+                onGestureSlideStarted();
                 mSeekStartPositionMs = mControlWrapper == null ? 0
                         : PlayerUtils.safeTimeMs(mControlWrapper.getCurrentPosition());
                 for (Map.Entry<IControlComponent, Boolean> next : mControlComponents.entrySet()) {
@@ -634,6 +643,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
             mDownTimeMs = event.getEventTime();
             mMaxMoveDistPx = 0f;
             mLastDeltaX = 0f;
+            mLastDeltaY = 0f;
             mMultiTouchCancelled = false;
             mDownOnEdge = PlayerUtils.isEdge(getContext(), event);
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -644,7 +654,11 @@ public abstract class BaseController extends BaseVideoController implements Gest
             mSeekPosition = -1;
             cancelPendingCarTap();
         } else if (action == MotionEvent.ACTION_MOVE && !mMultiTouchCancelled) {
-            float dist = (float) Math.hypot(event.getX() - mDownX, event.getY() - mDownY);
+            float dx = mDownX - event.getX();
+            float dy = mDownY - event.getY();
+            mLastDeltaX = dx;
+            mLastDeltaY = dy;
+            float dist = (float) Math.hypot(dx, dy);
             if (dist > mMaxMoveDistPx) {
                 mMaxMoveDistPx = dist;
             }
@@ -652,13 +666,14 @@ public abstract class BaseController extends BaseVideoController implements Gest
             int finishedAxis = mGestureAxis;
             int pendingSeek = mSeekPosition;
             float finalDeltaX = mLastDeltaX;
+            float finalDeltaY = mLastDeltaY;
             int startPos = mSeekStartPositionMs;
             boolean wasMultiTouch = mMultiTouchCancelled;
             boolean wasEdge = mDownOnEdge;
             float maxMove = mMaxMoveDistPx;
             long durationMs = event.getEventTime() - mDownTimeMs;
 
-            // 手势结束：解锁主轴，下一次按下重新判定；进度只在本次明确拖动超出死区且变化 >=2s 时提交。
+            // 手势结束：解锁主轴，下一次按下重新判定；进度只在本次明确拖动超出死区且变化 >=1.5s 时提交。
             boolean commit = action == MotionEvent.ACTION_UP
                     && !wasMultiTouch
                     && !wasEdge
@@ -683,6 +698,18 @@ public abstract class BaseController extends BaseVideoController implements Gest
                     && finishedAxis == AXIS_NONE
                     && com.github.tvbox.osc.car.PlaybackTouchPolicy.isForgivingTap(maxMove, durationMs, viewW)) {
                 handleForgivingCarTap(event, viewW);
+            } else if (action == MotionEvent.ACTION_UP
+                    && (finishedAxis == AXIS_NONE || finishedAxis == AXIS_IGNORE)
+                    && durationMs >= 250L
+                    && maxMove >= 60f) {
+                LOG.i("gesture_unrecognized durMs=" + durationMs
+                        + " movePx=" + Math.round(maxMove)
+                        + " dx=" + Math.round(finalDeltaX)
+                        + " dy=" + Math.round(finalDeltaY)
+                        + " axis=" + finishedAxis
+                        + " ctrlVis=" + isControlBarVisible()
+                        + " edge=" + wasEdge
+                        + " locked=" + isLocked());
             }
             return true;
         }
@@ -705,7 +732,8 @@ public abstract class BaseController extends BaseVideoController implements Gest
             onCarDoubleTap();
             return;
         }
-        if (!doubleTapAllowed || isControlBarVisible()) {
+        // 不再因底栏可见就跳过双击等待：修复底栏打开时双击暂停退化成反复开关底栏的问题（r125 实车 12-24/12-27）。
+        if (!doubleTapAllowed) {
             cancelPendingCarTap();
             onCarSingleTap();
             return;

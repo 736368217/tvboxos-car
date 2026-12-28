@@ -30,16 +30,17 @@ public final class MpvHookPipeline {
     private static final int MAX_TARGETS = 8;
 
     private final List<CompiledPass> passes;
+    private final VideoShaders.RenderTargetCaps targetCaps;
     private final Map<String, Target> targets = new LinkedHashMap<>();
     private final Target finalTarget = new Target();
-    private int finalFbo, finalTexture, finalW, finalH;
+    private int finalFbo, finalTexture, finalW, finalH, finalFormat;
     private boolean released;
     private boolean loggedVram;
     private final FloatBuffer positions;
     private final FloatBuffer coordinates;
 
     private static final class Target {
-        int fbo, texture, width, height;
+        int fbo, texture, width, height, format;
     }
 
     private static final class CompiledBind {
@@ -72,14 +73,20 @@ public final class MpvHookPipeline {
         }
     }
 
-    private MpvHookPipeline(List<CompiledPass> passes) {
+    private MpvHookPipeline(List<CompiledPass> passes, VideoShaders.RenderTargetCaps targetCaps) {
         this.passes = passes;
+        this.targetCaps = targetCaps != null ? targetCaps : VideoShaders.probeRenderTargetCaps();
         this.positions = buffer(-1, -1, 1, -1, -1, 1, 1, 1);
         this.coordinates = buffer(0, 0, 1, 0, 0, 1, 1, 1);
     }
 
     /** 从 assets 读取模型；失败返回 null（调用方回退到上一档）。 */
     public static MpvHookPipeline load(Context context, String assetName) {
+        return load(context, assetName, null);
+    }
+
+    public static MpvHookPipeline load(Context context, String assetName,
+                                       VideoShaders.RenderTargetCaps targetCaps) {
         if (context == null) return null;
         StringBuilder sb = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(
@@ -116,12 +123,21 @@ public final class MpvHookPipeline {
             }
             compiledPasses.add(new CompiledPass(spec, posLoc, texCoordLoc, binds));
         }
-        Log.i(TAG, "model ready " + assetName + " passes=" + compiledPasses.size());
-        return compiledPasses.isEmpty() ? null : new MpvHookPipeline(compiledPasses);
+        VideoShaders.RenderTargetCaps caps = targetCaps != null ? targetCaps : VideoShaders.probeRenderTargetCaps();
+        Log.i(TAG, "model ready " + assetName + " passes=" + compiledPasses.size() + " " + caps.summary);
+        return compiledPasses.isEmpty() ? null : new MpvHookPipeline(compiledPasses, caps);
     }
 
     public int passCount() {
         return passes.size();
+    }
+
+    public boolean isHalfFloatActive() {
+        return targetCaps.hasHalfFloatRgba();
+    }
+
+    public String targetCapsSummary() {
+        return targetCaps.summary;
     }
 
     /**
@@ -130,18 +146,20 @@ public final class MpvHookPipeline {
      */
     public int draw(int srcTexture, int srcW, int srcH, int outW, int outH) {
         if (released || srcW <= 0 || srcH <= 0 || outW <= 0 || outH <= 0) return 0;
-        if (!ensureFinal(outW, outH)) return 0;
+        int finalComponents = passes.get(passes.size() - 1).spec.components;
+        if (!ensureFinal(outW, outH, finalComponents)) return 0;
         finalTarget.fbo = finalFbo;
         finalTarget.texture = finalTexture;
         finalTarget.width = outW;
         finalTarget.height = outH;
+        finalTarget.format = finalFormat;
         for (int i = 0; i < passes.size(); i++) {
             CompiledPass compiled = passes.get(i);
             MpvHookShaderCompiler.PassSpec spec = compiled.spec;
             boolean last = i == passes.size() - 1;
             int dstW = Math.min(outW, srcW * spec.scaleX);
             int dstH = Math.min(outH, srcH * spec.scaleY);
-            Target dst = last ? finalTarget : ensureTarget(spec.save, dstW, dstH);
+            Target dst = last ? finalTarget : ensureTarget(spec.save, dstW, dstH, spec.components);
             if (dst == null) return 0;
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dst.fbo);
             GLES20.glViewport(0, 0, dst.width, dst.height);
@@ -169,9 +187,15 @@ public final class MpvHookPipeline {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         if (!loggedVram) {
             loggedVram = true;
-            long bytes = (long) finalW * finalH * 4L;
-            for (Target target : targets.values()) bytes += (long) target.width * target.height * 4L;
+            long bytes = (long) finalW * finalH * VideoShaders.RenderTargetCaps.bytesPerPixel(finalFormat);
+            StringBuilder fmts = new StringBuilder();
+            for (Target target : targets.values()) {
+                bytes += (long) target.width * target.height * VideoShaders.RenderTargetCaps.bytesPerPixel(target.format);
+                if (fmts.length() == 0) fmts.append(VideoShaders.RenderTargetCaps.formatName(target.format));
+            }
             Log.i(TAG, "vram_alloc anime_model passes=" + passes.size() + " targets=" + targets.size()
+                    + " interFmt=" + (fmts.length() > 0 ? fmts : "-")
+                    + " finalFmt=" + VideoShaders.RenderTargetCaps.formatName(finalFormat)
                     + " = " + (bytes / 1048576f) + " MB");
         }
         return finalTexture;
@@ -182,7 +206,7 @@ public final class MpvHookPipeline {
                 || "OUTPUT".equals(bind) || "PREKERNEL".equals(bind) || "POSTKERNEL".equals(bind);
     }
 
-    private Target ensureTarget(String name, int width, int height) {
+    private Target ensureTarget(String name, int width, int height, int components) {
         if (name == null || name.isEmpty()) name = "TMP_" + targets.size();
         Target target = targets.get(name);
         if (target != null && target.width == width && target.height == height) return target;
@@ -196,10 +220,10 @@ public final class MpvHookPipeline {
         } else {
             releaseTarget(target);
         }
-        return allocate(target, width, height) ? target : null;
+        return allocate(target, width, height, targetCaps.formatForComponents(components)) ? target : null;
     }
 
-    private boolean ensureFinal(int width, int height) {
+    private boolean ensureFinal(int width, int height, int components) {
         if (finalFbo != 0 && finalW == width && finalH == height) return true;
         if (finalFbo != 0 || finalTexture != 0) {
             if (finalFbo != 0) {
@@ -214,6 +238,7 @@ public final class MpvHookPipeline {
             finalTexture = 0;
             finalW = 0;
             finalH = 0;
+            finalFormat = VideoShaders.FBO_RGBA8;
         }
         int[] t = new int[1];
         int[] f = new int[1];
@@ -223,7 +248,9 @@ public final class MpvHookPipeline {
         finalFbo = f[0];
         finalW = width;
         finalH = height;
-        if (!allocateRaw(finalTexture, finalFbo, width, height)) {
+        int allocatedFmt = allocateRawWithFallback(finalTexture, finalFbo, width, height,
+                targetCaps.formatForComponents(components));
+        if (allocatedFmt < 0) {
             if (finalFbo != 0) {
                 GLES20.glDeleteFramebuffers(1, new int[]{finalFbo}, 0);
             }
@@ -236,10 +263,11 @@ public final class MpvHookPipeline {
             finalH = 0;
             return false;
         }
+        finalFormat = allocatedFmt;
         return true;
     }
 
-    private boolean allocate(Target target, int width, int height) {
+    private boolean allocate(Target target, int width, int height, int preferredFormat) {
         int[] t = new int[1];
         int[] f = new int[1];
         GLES20.glGenTextures(1, t, 0);
@@ -248,30 +276,36 @@ public final class MpvHookPipeline {
         target.fbo = f[0];
         target.width = width;
         target.height = height;
-        if (allocateRaw(target.texture, target.fbo, width, height)) return true;
+        int allocatedFmt = allocateRawWithFallback(target.texture, target.fbo, width, height, preferredFormat);
+        if (allocatedFmt >= 0) {
+            target.format = allocatedFmt;
+            return true;
+        }
         releaseTarget(target);
         return false;
     }
 
-    private boolean allocateRaw(int texture, int fbo, int width, int height) {
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo);
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                GLES20.GL_TEXTURE_2D, texture, 0);
-        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
-        int error = GLES20.glGetError();
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE || error != GLES20.GL_NO_ERROR) {
-            Log.w(TAG, "target " + width + "x" + height + " status=" + status + " error=" + error);
-            return false;
+    private int allocateRawWithFallback(int texture, int fbo, int width, int height, int preferredFormat) {
+        if (preferredFormat != VideoShaders.FBO_RGBA8) {
+            if (VideoShaders.allocateColorTarget(texture, fbo, width, height, preferredFormat)) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                return preferredFormat;
+            }
+            if (preferredFormat == VideoShaders.FBO_GLES3_R16F && targetCaps.hasHalfFloatRgba()
+                    && VideoShaders.allocateColorTarget(texture, fbo, width, height, targetCaps.rgbaFormat)) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                return targetCaps.rgbaFormat;
+            }
+            Log.w(TAG, "target " + width + "x" + height + " half-float "
+                    + VideoShaders.RenderTargetCaps.formatName(preferredFormat) + " failed; falling back to RGBA8");
         }
-        return true;
+        boolean ok = VideoShaders.allocateColorTarget(texture, fbo, width, height, VideoShaders.FBO_RGBA8);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        if (!ok) {
+            Log.w(TAG, "target " + width + "x" + height + " RGBA8 allocation failed");
+            return -1;
+        }
+        return VideoShaders.FBO_RGBA8;
     }
 
     private void releaseTarget(Target target) {
