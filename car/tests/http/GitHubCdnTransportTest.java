@@ -55,7 +55,10 @@ public final class GitHubCdnTransportTest {
             check(got.code() == 206 && got.header("Set-Cookie") == null, "Range status retained; proxy cookies removed");
         }
         check(chain.requests.size() == 4, "direct attempt plus bounded mirror attempts");
-        check(!policy.available("v4.gh-proxy.org", raw) && !policy.available("gh-proxy.com", raw), "expired and parked nodes leave rotation");
+        String firstMirror = chain.requests.get(1).url().host();
+        String secondMirror = chain.requests.get(2).url().host();
+        String thirdMirror = chain.requests.get(3).url().host();
+        check(!policy.available(firstMirror, raw) && !policy.available(secondMirror, raw), "expired and parked nodes leave rotation");
         for (Request r : chain.requests) {
             check("bytes=0-3".equals(r.header("Range")) && r.tag().equals("subscription"), "range and cancellation tag preserved");
         }
@@ -69,8 +72,22 @@ public final class GitHubCdnTransportTest {
         check(streamCap.read == 20000, "streaming request preserves caller readTimeout on direct hop");
         FakeChain again = new FakeChain(request, (r, i) -> response(r, 200, "text/plain", "ok".getBytes()));
         new GitHubCdnInterceptor(policy).intercept(again).close();
-        check(again.requests.size() == 1 && again.requests.get(0).url().host().equals("gh-proxy.org"),
+        check(again.requests.size() == 1 && again.requests.get(0).url().host().equals(thirdMirror),
                 "after direct failure, subsequent requests stick directly to proven working mirror without re-probing dead direct");
+        // PinnedRoute keeps exact concrete mirror URL without unwrapping/rerouting, while removing proxy cookies.
+        String pinnedUrl = "https://cdn.gh-proxy.org/github.com/o/r/releases/download/v1/app.apk";
+        Request pinnedReq = new Request.Builder().url(pinnedUrl)
+                .tag(GitHubCdnInterceptor.PinnedRoute.class, GitHubCdnInterceptor.PinnedRoute.INSTANCE)
+                .tag(GitHubCdnInterceptor.StreamingRequest.class, GitHubCdnInterceptor.StreamingRequest.INSTANCE)
+                .build();
+        FakeChain pinnedChain = new FakeChain(pinnedReq, (r, i) ->
+                response(r, 206, "application/octet-stream", bytes).newBuilder().header("Set-Cookie", "evil=1").build());
+        try (Response got = new GitHubCdnInterceptor(policy).intercept(pinnedChain)) {
+            check(pinnedChain.requests.size() == 1
+                    && pinnedChain.requests.get(0).url().host().equals("cdn.gh-proxy.org"),
+                    "PinnedRoute sends directly to requested concrete mirror host");
+            check(got.header("Set-Cookie") == null, "PinnedRoute still strips proxy cookies");
+        }
         for (Request bypass : new Request[]{request.newBuilder().header("Authorization", "private-token").build(),
                 request.newBuilder().header("Cookie", "session=secret").build(),
                 request.newBuilder().post(RequestBody.create(null, "write")).build(),

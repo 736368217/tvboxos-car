@@ -145,14 +145,31 @@ public final class MpvHookPipeline {
      * 返回该纹理 id；失败返回 0。
      */
     public int draw(int srcTexture, int srcW, int srcH, int outW, int outH) {
+        return drawTo(srcTexture, srcW, srcH, outW, outH, 0, 0);
+    }
+
+    /**
+     * 依次执行所有 Pass。若提供外部 {@code dstFbo}/{@code dstTexture}，最后一个 Pass 直接写入该目标，
+     * 避免额外分配或覆盖内部最终纹理；否则写入内部 {@code finalFbo}。
+     */
+    public int drawTo(int srcTexture, int srcW, int srcH, int outW, int outH, int dstFbo, int dstTexture) {
         if (released || srcW <= 0 || srcH <= 0 || outW <= 0 || outH <= 0) return 0;
-        int finalComponents = passes.get(passes.size() - 1).spec.components;
-        if (!ensureFinal(outW, outH, finalComponents)) return 0;
-        finalTarget.fbo = finalFbo;
-        finalTarget.texture = finalTexture;
-        finalTarget.width = outW;
-        finalTarget.height = outH;
-        finalTarget.format = finalFormat;
+        boolean externalOut = dstFbo != 0 && dstTexture != 0;
+        if (externalOut) {
+            finalTarget.fbo = dstFbo;
+            finalTarget.texture = dstTexture;
+            finalTarget.width = outW;
+            finalTarget.height = outH;
+            finalTarget.format = targetCaps.formatForComponents(passes.get(passes.size() - 1).spec.components);
+        } else {
+            int finalComponents = passes.get(passes.size() - 1).spec.components;
+            if (!ensureFinal(outW, outH, finalComponents)) return 0;
+            finalTarget.fbo = finalFbo;
+            finalTarget.texture = finalTexture;
+            finalTarget.width = outW;
+            finalTarget.height = outH;
+            finalTarget.format = finalFormat;
+        }
         for (int i = 0; i < passes.size(); i++) {
             CompiledPass compiled = passes.get(i);
             MpvHookShaderCompiler.PassSpec spec = compiled.spec;
@@ -187,7 +204,8 @@ public final class MpvHookPipeline {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         if (!loggedVram) {
             loggedVram = true;
-            long bytes = (long) finalW * finalH * VideoShaders.RenderTargetCaps.bytesPerPixel(finalFormat);
+            long bytes = externalOut ? 0L
+                    : (long) finalW * finalH * VideoShaders.RenderTargetCaps.bytesPerPixel(finalFormat);
             StringBuilder fmts = new StringBuilder();
             for (Target target : targets.values()) {
                 bytes += (long) target.width * target.height * VideoShaders.RenderTargetCaps.bytesPerPixel(target.format);
@@ -195,10 +213,10 @@ public final class MpvHookPipeline {
             }
             Log.i(TAG, "vram_alloc anime_model passes=" + passes.size() + " targets=" + targets.size()
                     + " interFmt=" + (fmts.length() > 0 ? fmts : "-")
-                    + " finalFmt=" + VideoShaders.RenderTargetCaps.formatName(finalFormat)
+                    + " finalFmt=" + (externalOut ? "EXTERNAL_RING" : VideoShaders.RenderTargetCaps.formatName(finalFormat))
                     + " = " + (bytes / 1048576f) + " MB");
         }
-        return finalTexture;
+        return finalTarget.texture;
     }
 
     private static boolean isSourceBind(String bind) {

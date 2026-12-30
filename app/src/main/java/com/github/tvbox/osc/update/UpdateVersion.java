@@ -182,6 +182,68 @@ public final class UpdateVersion implements Comparable<UpdateVersion> {
         return new String[]{canonical == null ? rawUrl : canonical};
     }
 
+    /**
+     * 展开全部可独立测速与断点续传的 HTTPS 下载候选（纯 Java，供 AppUpdate 与宿主机单测复用）：
+     * R2 主源 + 配对的 GitHub Release 全部可用镜像节点 + 直连 GitHub 兜底。
+     */
+    public static String[] expandDownloadCandidates(String owner, String repo, String r2Base, String r2Project,
+                                                    String apkUrl, String apkUrlRaw, String apkNameInput,
+                                                    String remoteVersion, String tagInput,
+                                                    com.github.tvbox.osc.util.GitHubCdn cdn) {
+        com.github.tvbox.osc.util.GitHubCdn policy = cdn != null
+                ? cdn : com.github.tvbox.osc.util.GitHubCdn.shared();
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        String raw = apkUrlRaw != null ? apkUrlRaw : apkUrl;
+        String apkName = apkNameInput != null && apkNameInput.length() > 0
+                ? apkNameInput : fileNameOfUrl(raw);
+
+        // 1) R2 HTTPS 主源（有 VPN 或直连可达时最快）
+        if (apkUrl != null && R2Manifest.isAllowedDownloadUrl(apkUrl)) {
+            out.add(apkUrl);
+        } else if (raw != null && R2Manifest.isAllowedDownloadUrl(raw)) {
+            out.add(raw);
+        } else if (apkName != null && apkName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            String derivedR2 = R2Manifest.resolveApk(r2Base, r2Project + "/" + apkName);
+            if (derivedR2 != null) out.add(derivedR2);
+        }
+
+        // 2) 配对的 GitHub Release 资产 URL -> 展开为全部可用独立镜像（免翻墙主下载通道）
+        String githubRaw = null;
+        if (raw != null && !R2Manifest.isAllowedDownloadUrl(raw)) {
+            githubRaw = com.github.tvbox.osc.util.GitHubCdn.canonical(raw);
+        }
+        if (githubRaw == null && apkName != null && apkName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            String ver = remoteVersion != null && remoteVersion.length() > 0
+                    ? remoteVersion : tagInput;
+            if (ver != null && ver.length() > 0) {
+                String tag = ver.startsWith("v") ? ver : "v" + ver;
+                String candidateGh = "https://github.com/" + owner + "/" + repo
+                        + "/releases/download/" + tag + "/" + apkName;
+                if (ReleaseAsset.matches(candidateGh, owner, repo, tag, apkName)) {
+                    githubRaw = candidateGh;
+                }
+            }
+        }
+        if (githubRaw != null) {
+            for (String mirrorUrl : policy.mirrorUrls(githubRaw)) {
+                out.add(mirrorUrl);
+            }
+            out.add(githubRaw);
+        } else if (out.isEmpty() && raw != null && raw.startsWith("https://")) {
+            out.add(raw);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static String fileNameOfUrl(String url) {
+        if (url == null) return null;
+        int cut = url.lastIndexOf('/');
+        String name = cut >= 0 ? url.substring(cut + 1) : url;
+        int query = name.indexOf('?');
+        if (query >= 0) name = name.substring(0, query);
+        return name.length() == 0 ? null : name;
+    }
+
     public static Channel[] channels(String owner, String repo, String userMirror) {
         String api = "https://api.github.com/repos/" + owner + "/" + repo + "/releases/latest";
         return new Channel[]{new Channel("", api, "GitHub（内置加速）"),

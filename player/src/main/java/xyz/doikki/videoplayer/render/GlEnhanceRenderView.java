@@ -145,10 +145,18 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
     private int mDstFbo, mDstTexture, mDstW, mDstH;
     /** 超分 3 档：ACNet 多 Pass 模型 + 亮度/色度合成程序（按需懒编译）。 */
     private MpvHookPipeline mAnimePipeline;
-    private int mAnimeCompositeProgram, mAnimeLumaProgram;
+    private int mAnimeCompositeProgram, mAnimeCompositeMemcProgram, mAnimeLumaProgram;
     private int mAnimeCompPos, mAnimeCompTex, mAnimeLumaPos, mAnimeLumaTex;
+    private int mAnimeMemcPos, mAnimeMemcTex, mAnimeMemcPhase, mAnimeMemcMode;
     private boolean mAnimeShadersAttempted;
-    /** 缓存同一源帧的 ACNet 亮度重建结果：MEMC 连续渲染模式下 alpha==0 的重复帧直接复用，减少 ~50% GPU 负载。 */
+    /** 4 帧源帧序号与对应的 2x R16F 超分亮度环：ACNet 仅在 24fps 新源帧运行一次，60fps 补帧直接复用插值。 */
+    private final long[] mRingFrameId = new long[RING];
+    private final long[] mSrLumaFrameId = new long[RING];
+    private final int[] mSrLumaFbos = new int[RING];
+    private final int[] mSrLumaTextures = new int[RING];
+    private int mSrLumaW, mSrLumaH;
+    private long mRingFrameSeq;
+    /** 缓存同一源帧的 ACNet 亮度重建结果（兜底路径用）。 */
     private int mAnimeCachedSrcTex, mAnimeCachedSrcW, mAnimeCachedSrcH, mAnimeCachedLumaTex;
     private long mAnimeCachedSourceFrame = -1L;
     /** 喂给 ACNet 的亮度平面（源分辨率）。 */
@@ -760,6 +768,8 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mAnimeShadersAttempted = true;
         mAnimeCompositeProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX,
                 VideoDocShaders.ANIME_COMPOSITE);
+        mAnimeCompositeMemcProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX,
+                VideoDocShaders.ANIME_COMPOSITE_MEMC);
         mAnimeLumaProgram = VideoShaders.createProgram(VideoShaders.OUTPUT_VERTEX,
                 VideoDocShaders.LUMA_PREFILTER);
         if (mAnimeCompositeProgram != 0) {
@@ -768,6 +778,17 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             mAnimeCompTex = GLES20.glGetAttribLocation(mAnimeCompositeProgram, "aTexCoord");
             GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeProgram, "uLumaTex"), 0);
             GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeProgram, "uSrcTex"), 1);
+        }
+        if (mAnimeCompositeMemcProgram != 0) {
+            GLES20.glUseProgram(mAnimeCompositeMemcProgram);
+            mAnimeMemcPos = GLES20.glGetAttribLocation(mAnimeCompositeMemcProgram, "aPosition");
+            mAnimeMemcTex = GLES20.glGetAttribLocation(mAnimeCompositeMemcProgram, "aTexCoord");
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeMemcProgram, "uLuma0"), 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeMemcProgram, "uLuma1"), 1);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeMemcProgram, "uLuma2"), 2);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(mAnimeCompositeMemcProgram, "uSrcTex"), 3);
+            mAnimeMemcPhase = GLES20.glGetUniformLocation(mAnimeCompositeMemcProgram, "uPhase");
+            mAnimeMemcMode = GLES20.glGetUniformLocation(mAnimeCompositeMemcProgram, "uMode");
         }
         if (mAnimeLumaProgram != 0) {
             GLES20.glUseProgram(mAnimeLumaProgram);
@@ -821,6 +842,7 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
             if (reset) {
                 mTiming.reset();
                 mHasPrevious = false;
+                Arrays.fill(mSrLumaFrameId, 0L);
             }
             SurfaceTexture texture = mSurfaceTexture;
             boolean fresh = texture != null && mFrameAvailable.getAndSet(false);
@@ -859,12 +881,16 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                     if (fresh || resized) {
                         mRingHead = (mRingHead + 1) % RING;
                         drawColour(mFbos[mRingHead], sw, sh, configuration.preset);
+                        mRingFrameId[mRingHead] = ++mRingFrameSeq;
+                        mSrLumaFrameId[mRingHead] = 0L;
                         mValidFrames = Math.min(mValidFrames + 1, RING);
                         mFboHasFrame = true;
                         mHasPrevious = mValidFrames >= 2;
                     } else if (!mFboHasFrame) {
                         mRingHead = (mRingHead + 1) % RING;
                         drawColour(mFbos[mRingHead], sw, sh, configuration.preset);
+                        mRingFrameId[mRingHead] = ++mRingFrameSeq;
+                        mSrLumaFrameId[mRingHead] = 0L;
                         mValidFrames = 1;
                         mFboHasFrame = true;
                         mHasPrevious = false;
@@ -891,12 +917,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                             if (memcOut != 0) srcTexture = memcOut;
                         }
                         int srTier = sr ? configuration.srTier : VideoEnhanceTiers.SR_OFF;
+                        boolean memcApplied = srcTexture != mFrameTextures[mRingHead];
                         boolean docSr = srTier >= VideoEnhanceTiers.SR_FSR
-                                && drawSrDoc(width, height, srTier, srcTexture, sw, sh);
+                                && drawSrDoc(width, height, srTier, srcTexture, sw, sh,
+                                        memcTier, memcApplied ? alpha : 0f);
                         if (!docSr) {
                             // SR 0/1 档一律沿用原 SGSR 输出 shader（与 r41 前同一段 GLSL）。
                             // MEMC 已经合成过时不再重复做时间混合，直接把合成结果当同一帧上屏。
-                            boolean memcApplied = srcTexture != mFrameTextures[mRingHead];
                             int prevTex = memcApplied ? srcTexture
                                     : mFrameTextures[mHasPrevious ? (mRingHead - 1 + RING) % RING : mRingHead];
                             drawOutputBaseline(width, height, sr, memcApplied ? 0f : alpha,
@@ -1313,11 +1340,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
      *       CNN 重建亮度后按亮度比例回填色度；模型不可用时回退 2 档并打日志。
      * 返回 false 表示不可用，调用方回退到基线输出。
      */
-    private boolean drawSrDoc(int width, int height, int tier, int srcTexture, int srcW, int srcH) {
+    private boolean drawSrDoc(int width, int height, int tier, int srcTexture, int srcW, int srcH,
+                              int memcTier, float memcAlpha) {
         if (!ensureDocShaders()) return false;
         int dstW = srDstWidth(srcW);
         int dstH = srDstHeight(srcH);
-        if (tier >= VideoEnhanceTiers.SR_ANIME && drawAnimeSr(width, height, srcTexture, srcW, srcH, dstW, dstH)) {
+        if (tier >= VideoEnhanceTiers.SR_ANIME
+                && drawAnimeSr(width, height, srcTexture, srcW, srcH, dstW, dstH, memcTier, memcAlpha)) {
             mLastPath = "ANIME_CNN";
             return true;
         }
@@ -1341,21 +1370,77 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         return true;
     }
 
-    /** 超分 3 档：ACNet（MIT, ACNetGLSL v3.2）亮度重建 + 色度比例回填。 */
+    /**
+     * 超分 3 档：ACNet（MIT, ACNetGLSL v3.2）亮度重建 + Rec.709 YUV 合成。
+     *
+     * <p>对于 MEMC 0/1/2 档，ACNet 仅在 24fps 新源帧运行一次并写入 4 帧 R16F 亮度环；
+     * 60fps 补帧阶段跳过全部 12 个 CNN Pass，直接用单 Pass 对超分亮度做时域插值并合成色度，
+     * 把 Adreno 690 的 GPU 负载降低约 56%，恢复满帧流畅。</p>
+     */
     private boolean drawAnimeSr(int width, int height, int srcTexture, int srcW, int srcH,
-                                int dstW, int dstH) {
+                                int dstW, int dstH, int memcTier, float memcAlpha) {
         if (!ensureAnimeShaders() || !ensureAnimePipeline()) return false;
         if (!ensureSrcLuma(srcW, srcH)) return false;
+
+        boolean canUseLumaRing = mRingHead >= 0 && memcTier <= VideoEnhanceTiers.MEMC_CUBIC
+                && ensureSrLumaRing(dstW, dstH);
+        if (canUseLumaRing) {
+            int f2 = mRingHead;
+            if (mSrLumaFrameId[f2] != mRingFrameId[f2] || mRingFrameId[f2] == 0L) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSrcLumaFbo);
+                GLES20.glViewport(0, 0, srcW, srcH);
+                GLES20.glUseProgram(mAnimeLumaProgram);
+                bindFrameTexture(0, mFrameTextures[f2]);
+                drawQuad(mAnimeLumaPos, mAnimeLumaTex);
+                unbindFrameTextures(1);
+                int built = mAnimePipeline.drawTo(mSrcLumaTexture, srcW, srcH, dstW, dstH,
+                        mSrLumaFbos[f2], mSrLumaTextures[f2]);
+                if (built == 0) return false;
+                mSrLumaFrameId[f2] = mRingFrameId[f2];
+            }
+            int f1 = (f2 - 1 + RING) % RING;
+            int f0 = (f2 - 2 + RING) % RING;
+            boolean f1Ready = mValidFrames >= 2 && mRingFrameId[f1] > 0L
+                    && mSrLumaFrameId[f1] == mRingFrameId[f1];
+            if (memcTier > VideoEnhanceTiers.MEMC_OFF && memcAlpha > 0.002f && f1Ready
+                    && mAnimeCompositeMemcProgram != 0) {
+                boolean f0Ready = mValidFrames >= 3 && mRingFrameId[f0] > 0L
+                        && mSrLumaFrameId[f0] == mRingFrameId[f0];
+                int f0Use = f0Ready ? f0 : f1;
+                float phase = memcTier == VideoEnhanceTiers.MEMC_OVERSAMPLE
+                        ? memcAlpha
+                        : Math.max(0f, Math.min(1f, 1f - 2f * memcAlpha));
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                GLES20.glViewport(0, 0, width, height);
+                GLES20.glUseProgram(mAnimeCompositeMemcProgram);
+                bindFrameTexture(0, mSrLumaTextures[f0Use]);
+                bindFrameTexture(1, mSrLumaTextures[f1]);
+                bindFrameTexture(2, mSrLumaTextures[f2]);
+                bindFrameTexture(3, srcTexture);
+                GLES20.glUniform1f(mAnimeMemcPhase, phase);
+                GLES20.glUniform1i(mAnimeMemcMode, memcTier);
+                drawQuad(mAnimeMemcPos, mAnimeMemcTex);
+                unbindFrameTextures(4);
+                return true;
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            GLES20.glViewport(0, 0, width, height);
+            GLES20.glUseProgram(mAnimeCompositeProgram);
+            bindFrameTexture(0, mSrLumaTextures[f2]);
+            bindFrameTexture(1, srcTexture);
+            drawQuad(mAnimeCompPos, mAnimeCompTex);
+            unbindFrameTextures(2);
+            return true;
+        }
+
         boolean isRawRingHead = mRingHead >= 0 && srcTexture == mFrameTextures[mRingHead];
         int lumaTex;
         if (isRawRingHead && mAnimeCachedLumaTex != 0
                 && mAnimeCachedSrcTex == srcTexture
                 && mAnimeCachedSourceFrame == mSourceFrames
                 && mAnimeCachedSrcW == srcW && mAnimeCachedSrcH == srcH) {
-            // MEMC 连续刷新模式下，同一源帧的 alpha==0 重复绘制直接复用已重建的亮度平面。
             lumaTex = mAnimeCachedLumaTex;
         } else {
-            // 先把 RGB 转成 Rec.709 亮度平面，网络才拿到正确的 LUMA 输入
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mSrcLumaFbo);
             GLES20.glViewport(0, 0, srcW, srcH);
             GLES20.glUseProgram(mAnimeLumaProgram);
@@ -1374,7 +1459,6 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
                 mAnimeCachedSourceFrame = mSourceFrames;
                 mAnimeCachedLumaTex = lumaTex;
             } else {
-                // MEMC 合成帧覆写了 mAnimePipeline 的最终纹理，缓存失效。
                 mAnimeCachedLumaTex = 0;
             }
         }
@@ -1386,6 +1470,40 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         drawQuad(mAnimeCompPos, mAnimeCompTex);
         unbindFrameTextures(2);
         return true;
+    }
+
+    /** 4 帧 2x R16F 超分亮度环：让 ACNet 只在 24fps 新源帧运行。 */
+    private boolean ensureSrLumaRing(int w, int h) {
+        if (mSrLumaFbos[0] != 0 && mSrLumaW == w && mSrLumaH == h) return true;
+        releaseSrLumaRing();
+        GLES20.glGenTextures(RING, mSrLumaTextures, 0);
+        GLES20.glGenFramebuffers(RING, mSrLumaFbos, 0);
+        for (int i = 0; i < RING; i++) {
+            if (!createLumaTarget(mSrLumaTextures[i], mSrLumaFbos[i], w, h)) {
+                releaseSrLumaRing();
+                return false;
+            }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        mSrLumaW = w;
+        mSrLumaH = h;
+        Arrays.fill(mSrLumaFrameId, 0L);
+        int bpp = VideoShaders.RenderTargetCaps.bytesPerPixel(mTargetCaps.lumaFormat);
+        Log.i(TAG, "vram_alloc sr_luma_ring " + RING + "x " + w + "x" + h
+                + " fmt=" + VideoShaders.RenderTargetCaps.formatName(mTargetCaps.lumaFormat)
+                + " = " + ((long) w * h * bpp * RING / 1048576f) + " MB");
+        return true;
+    }
+
+    private void releaseSrLumaRing() {
+        if (mSrLumaFbos[0] != 0 || mSrLumaTextures[0] != 0) {
+            GLES20.glDeleteFramebuffers(RING, mSrLumaFbos, 0);
+            GLES20.glDeleteTextures(RING, mSrLumaTextures, 0);
+        }
+        Arrays.fill(mSrLumaFbos, 0);
+        Arrays.fill(mSrLumaTextures, 0);
+        Arrays.fill(mSrLumaFrameId, 0L);
+        mSrLumaW = mSrLumaH = 0;
     }
 
     /** 源分辨率的亮度平面，供 mpv LUMA hook 模型使用。 */
@@ -1540,6 +1658,8 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mSrcLumaFbo != 0) { int[] f = {mSrcLumaFbo}; GLES20.glDeleteFramebuffers(1, f, 0); mSrcLumaFbo = 0; }
         if (mSrcLumaTexture != 0) { int[] t = {mSrcLumaTexture}; GLES20.glDeleteTextures(1, t, 0); mSrcLumaTexture = 0; }
         mSrcLumaW = mSrcLumaH = 0;
+        releaseSrLumaRing();
+        Arrays.fill(mRingFrameId, 0L);
         if (mAnimePipeline != null) { mAnimePipeline.release(); mAnimePipeline = null; }
         mAnimeCachedLumaTex = 0; mAnimeCachedSrcTex = 0; mAnimeCachedSourceFrame = -1L;
         mAnimeTried = false;
@@ -1595,10 +1715,13 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         if (mEasuProgram != 0) { GLES20.glDeleteProgram(mEasuProgram); mEasuProgram = 0; }
         if (mRcasProgram != 0) { GLES20.glDeleteProgram(mRcasProgram); mRcasProgram = 0; }
         if (mAnimeCompositeProgram != 0) { GLES20.glDeleteProgram(mAnimeCompositeProgram); mAnimeCompositeProgram = 0; }
+        if (mAnimeCompositeMemcProgram != 0) { GLES20.glDeleteProgram(mAnimeCompositeMemcProgram); mAnimeCompositeMemcProgram = 0; }
         if (mAnimeLumaProgram != 0) { GLES20.glDeleteProgram(mAnimeLumaProgram); mAnimeLumaProgram = 0; }
         if (mSrcLumaFbo != 0) { int[] f = {mSrcLumaFbo}; GLES20.glDeleteFramebuffers(1, f, 0); mSrcLumaFbo = 0; }
         if (mSrcLumaTexture != 0) { int[] t = {mSrcLumaTexture}; GLES20.glDeleteTextures(1, t, 0); mSrcLumaTexture = 0; }
         mSrcLumaW = mSrcLumaH = 0;
+        releaseSrLumaRing();
+        Arrays.fill(mRingFrameId, 0L);
         if (mAnimePipeline != null) { mAnimePipeline.release(); mAnimePipeline = null; }
         mAnimeCachedLumaTex = 0; mAnimeCachedSrcTex = 0; mAnimeCachedSourceFrame = -1L;
         mAnimeTried = false;
@@ -1616,9 +1739,14 @@ public class GlEnhanceRenderView extends GLSurfaceView implements IRenderView, G
         mOesTexture = 0;
         mColourProgram = mOutputProgram = mMemcProgram = 0;
         mCubicProgram = mFlowEstProgram = mFlowWarpProgram = mEasuProgram = mRcasProgram = 0;
-        mAnimeCompositeProgram = mAnimeLumaProgram = 0;
+        mAnimeCompositeProgram = mAnimeCompositeMemcProgram = mAnimeLumaProgram = 0;
         Arrays.fill(mFbos, 0);
         Arrays.fill(mFrameTextures, 0);
+        Arrays.fill(mSrLumaFbos, 0);
+        Arrays.fill(mSrLumaTextures, 0);
+        Arrays.fill(mRingFrameId, 0L);
+        Arrays.fill(mSrLumaFrameId, 0L);
+        mSrLumaW = mSrLumaH = 0;
         mSynthFbo = mSynthTexture = 0;
         mFlowFbo = mFlowTexture = 0;
         mDstFbo = mDstTexture = mDstW = mDstH = 0;

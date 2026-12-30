@@ -27,6 +27,9 @@ param(
     [int]$VersionCode = 0,
     [string]$BaseUrl = 'https://dl.736.de5.net',
     [string]$TokenFile = '',
+    [string]$AliyunUrl = 'http://47.98.97.102',
+    [string]$AliyunTokenFile = '',
+    [switch]$SkipAliyun,
     [int64]$MaxBytes = 5368709120,
     [switch]$DryRun
 )
@@ -134,6 +137,47 @@ Ok "readback latest.json"
 $head = & curl.exe -sS -I --max-time 60 "$BaseUrl/$apkKey" 2>&1 | Out-String
 if ($head -notmatch '200') { Fail "readback: APK not reachable : $head" }
 Ok "readback $apkKey"
+
+if (-not $SkipAliyun -and $AliyunUrl) {
+    $resolvedAliyunTokenFile = $AliyunTokenFile
+    if (-not $resolvedAliyunTokenFile) {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        $candidate = Join-Path $repoRoot 'car\ci\upload-token.txt'
+        if (Test-Path -LiteralPath $candidate) { $resolvedAliyunTokenFile = $candidate }
+    }
+    if ($resolvedAliyunTokenFile -and (Test-Path -LiteralPath $resolvedAliyunTokenFile)) {
+        $aliyunToken = (Get-Content -LiteralPath $resolvedAliyunTokenFile -Raw -Encoding UTF8).Trim()
+        if ($aliyunToken) {
+            $aliyunManifestUrl = "$($AliyunUrl.TrimEnd('/'))/logs/$Project/release-latest.json"
+            $tmpAliyun = Join-Path $scratchRoot ("aliyun-release-latest-$Version.json")
+            [System.IO.File]::WriteAllText($tmpAliyun, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+            try {
+                $putOut = & curl.exe -sS --max-time 30 -X PUT `
+                    -H "X-Upload-Token: $aliyunToken" `
+                    -H "Content-Type: application/json; charset=utf-8" `
+                    --data-binary "@$tmpAliyun" `
+                    -w "`n%{http_code}" `
+                    $aliyunManifestUrl 2>&1 | Out-String
+                $putCode = ($putOut.Trim() -split "`n")[-1].Trim()
+                if ($putCode -ne '200') {
+                    Write-Host "WARN: aliyun manifest mirror PUT -> HTTP $putCode : $putOut" -ForegroundColor Yellow
+                } else {
+                    Ok "mirrored manifest to $aliyunManifestUrl"
+                    $aliCheck = & curl.exe -sS --max-time 20 $aliyunManifestUrl 2>&1 | Out-String
+                    if ($aliCheck -notmatch [regex]::Escape($sha)) {
+                        Write-Host "WARN: aliyun manifest readback sha256 mismatch" -ForegroundColor Yellow
+                    } else {
+                        Ok "readback aliyun release-latest.json"
+                    }
+                }
+            } finally {
+                Remove-Item -LiteralPath $tmpAliyun -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } else {
+        Write-Host "INFO: aliyun upload token not found; skipped domestic manifest mirror" -ForegroundColor Yellow
+    }
+}
 
 Write-Host ""
 Write-Host "published: $BaseUrl/$Project/latest.json"

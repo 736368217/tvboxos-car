@@ -17,6 +17,8 @@ import androidx.core.content.FileProvider;
 
 import com.github.catvod.net.OkHttp;
 import com.github.tvbox.osc.util.DefaultConfig;
+import com.github.tvbox.osc.util.GitHubCdn;
+import com.github.tvbox.osc.util.GitHubCdnInterceptor;
 import com.github.tvbox.osc.util.PlainHttp;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
@@ -28,15 +30,23 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.Proxy;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -89,6 +99,11 @@ public final class AppUpdate {
     private static final String R2_PROJECT = "tvboxos-car-2880";
     private static final String R2_HOST = R2Manifest.ALLOWED_HOST;
     private static final String R2_MANIFEST = R2_BASE + R2_PROJECT + "/latest.json";
+    /** 国内直连清单镜像（与 DiagLog 同源阿里云轻量服务器，蜂窝免翻墙 ~50ms 可达，与 R2 同步携带中文更新说明与 SHA-256）。 */
+    private static final String ALIYUN_BASE = "http://47.98.97.102/";
+    public static final String ALIYUN_RELEASE_MANIFEST = ALIYUN_BASE + "logs/" + R2_PROJECT + "/release-latest.json";
+    /** 阿里云返回「已是最新」时，给 R2 留的短等待窗，防止刚发版时镜像滞后。 */
+    private static final long R2_CATCHUP_WAIT_MS = 2000L;
     /** 同一次进程生命周期内的自动检查最小间隔（30 分钟）；每次冷启动都会立即检查一次。 */
     private static final long AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000L;
     /** 静默检查失败后的冷却时间（5 分钟），避免断网/弱网下每次回首页重复风暴。 */
@@ -259,24 +274,18 @@ public final class AppUpdate {
             String mirror = ""; // Shared health-aware catalogue, no custom/visible setting.
             List<String> failures = new ArrayList<>();
 
-            // R2 is authoritative. A successful current-version response also completes the check.
-            // Only a failed R2 request enters GitHub CDN fallback.
-            try {
-                final Info r2 = queryR2(local);
-                Log.i(TAG, "r2 manifest ok local=" + local + " remote=" + r2.remoteVersion
-                        + " hasUpdate=" + r2.hasUpdate + " size=" + r2.apkSize
-                        + " sha256=" + shortSha(r2.sha256));
-                remember(r2);
-                Log.i(TAG, "check ok channel=" + r2.channelLabel + " force=" + force
-                        + " local=" + local + " remote=" + r2.remoteVersion
-                        + " hasUpdate=" + r2.hasUpdate + " sha256=" + shortSha(r2.sha256));
+            // R2 + 国内阿里云清单镜像并发竞速：两者均过 R2Manifest 严格校验并携带完整中文更新说明与 SHA-256。
+            // 蜂窝免翻墙下 dl.736.de5.net 常超时/TLS RST，阿里云 ~50ms 直接返回完整日志与校验摘要，
+            // 不再空等 8–16 秒，也不会因为回落到空正文的 GitHub Release 而看不到更新日志。
+            Info manifestInfo = queryPrimaryManifestDual(local, failures);
+            if (manifestInfo != null) {
+                remember(manifestInfo);
+                Log.i(TAG, "check ok channel=" + manifestInfo.channelLabel + " force=" + force
+                        + " local=" + local + " remote=" + manifestInfo.remoteVersion
+                        + " hasUpdate=" + manifestInfo.hasUpdate + " sha256=" + shortSha(manifestInfo.sha256));
                 succeeded = true;
-                post(() -> callback.onResult(r2, null));
+                post(() -> callback.onResult(manifestInfo, null));
                 return;
-            } catch (Exception error) {
-                String reason = describe(error);
-                failures.add("R2=" + reason);
-                Log.w(TAG, "r2 check failed, falling back to github: " + reason);
             }
 
             // ① 官方通道（r81 起默认关闭，见 OFFICIAL_CHANNEL_ENABLED）。
@@ -391,6 +400,104 @@ public final class AppUpdate {
         return OFFICIAL_BASE + OFFICIAL_SOFTWARE + "/latest.json";
     }
 
+    private static final class ManifestClient {
+        static final OkHttpClient R2 = PlainHttp.systemDnsWithDohFallback().newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(7, TimeUnit.SECONDS)
+                .build();
+        static final OkHttpClient ALIYUN = new OkHttpClient.Builder()
+                .proxy(Proxy.NO_PROXY)
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(6, TimeUnit.SECONDS)
+                .build();
+    }
+
+    /** 并发请求 R2 与国内阿里云清单镜像；任一先返回权威清单即可快速收口，两边都挂才进 GitHub 兜底。 */
+    private static Info queryPrimaryManifestDual(String local, List<String> failures) {
+        Future<Info> r2Future = POOL.submit(() -> queryR2(local));
+        Future<Info> aliyunFuture = POOL.submit(() -> queryAliyunManifest(local));
+        CompletionService<Object[]> cs = new ExecutorCompletionService<>(POOL);
+        cs.submit(() -> {
+            try { return new Object[]{"R2", r2Future.get(), null}; }
+            catch (Exception e) { return new Object[]{"R2", null, unwrapExecution(e)}; }
+        });
+        cs.submit(() -> {
+            try { return new Object[]{"Aliyun", aliyunFuture.get(), null}; }
+            catch (Exception e) { return new Object[]{"Aliyun", null, unwrapExecution(e)}; }
+        });
+        Info aliyunResult = null;
+        Info r2Result = null;
+        try {
+            for (int i = 0; i < 2; i++) {
+                long waitMs = (i == 1 && aliyunResult != null) ? R2_CATCHUP_WAIT_MS : 8000L;
+                Future<Object[]> done = cs.poll(waitMs, TimeUnit.MILLISECONDS);
+                if (done == null) break;
+                Object[] row = done.get();
+                String source = (String) row[0];
+                Info info = (Info) row[1];
+                Throwable err = (Throwable) row[2];
+                if (err != null) {
+                    String reason = describe(err);
+                    failures.add(source + "=" + reason);
+                    Log.w(TAG, source.toLowerCase(Locale.ROOT) + " manifest failed: " + reason);
+                    if (aliyunResult != null) return aliyunResult;
+                    continue;
+                }
+                if ("R2".equals(source)) {
+                    r2Result = info;
+                    Log.i(TAG, "r2 manifest ok local=" + local + " remote=" + info.remoteVersion
+                            + " hasUpdate=" + info.hasUpdate + " size=" + info.apkSize
+                            + " sha256=" + shortSha(info.sha256));
+                    if (aliyunResult != null
+                            && UpdateVersion.compareVersions(aliyunResult.remoteVersion, r2Result.remoteVersion) > 0) {
+                        return aliyunResult;
+                    }
+                    return r2Result;
+                } else {
+                    aliyunResult = info;
+                    Log.i(TAG, "aliyun manifest ok local=" + local + " remote=" + info.remoteVersion
+                            + " hasUpdate=" + info.hasUpdate + " size=" + info.apkSize
+                            + " sha256=" + shortSha(info.sha256));
+                    if (info.hasUpdate) {
+                        return info;
+                    }
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+        } finally {
+            r2Future.cancel(true);
+            aliyunFuture.cancel(true);
+        }
+        return r2Result != null ? r2Result : aliyunResult;
+    }
+
+    private static Throwable unwrapExecution(Exception error) {
+        if (error instanceof java.util.concurrent.ExecutionException && error.getCause() != null) {
+            return error.getCause();
+        }
+        return error;
+    }
+
+    private static Info parseR2ManifestBody(String body, String local, String channelLabel, String manifestUrl)
+            throws IOException {
+        R2Manifest manifest = R2Manifest.parse(body, R2_BASE);
+        boolean hasUpdate = UpdateVersion.hasUpdate(local, manifest.version);
+        if (hasUpdate && (manifest.sha256 == null || manifest.size <= 0)) {
+            throw new IOException("更新清单不完整");
+        }
+        if (hasUpdate && (manifest.apkUrl == null || manifest.apkUrl.length() == 0)) {
+            throw new IOException(channelLabel + " 清单 " + manifest.version + " 没有下载地址");
+        }
+        return new Info(manifest.version, hasUpdate, local, manifest.version, manifest.notes,
+                manifest.apkUrl, manifest.apkUrl, lastPathSegment(manifest.apkUrl),
+                manifest.size, channelLabel, manifestUrl, manifest.sha256);
+    }
+
     /**
      * 读 R2 的 {@code <project>/latest.json}（主通道）。
      *
@@ -407,22 +514,29 @@ public final class AppUpdate {
                 .header("User-Agent", "TVBox-Car/" + local)
                 .build();
         String body;
-        try (Response response = PlainHttp.systemDnsWithDohFallback().newCall(request).execute()) {
+        try (Response response = ManifestClient.R2.newCall(request).execute()) {
             ResponseBody responseBody = response.body();
             body = responseBody == null ? "" : responseBody.string();
             if (!response.isSuccessful()) throw new IOException("HTTP " + response.code());
         }
-        R2Manifest manifest = R2Manifest.parse(body, R2_BASE);
-        boolean hasUpdate = UpdateVersion.hasUpdate(local, manifest.version);
-        if (hasUpdate && (manifest.sha256 == null || manifest.size <= 0)) {
-            throw new IOException("更新清单不完整");
+        return parseR2ManifestBody(body, local, "R2", R2_MANIFEST);
+    }
+
+    /** 读阿里云国内直连清单镜像（与 R2 相同 schema、相同严格 HTTPS 白名单与 SHA-256 校验）。 */
+    private static Info queryAliyunManifest(String local) throws Exception {
+        Request request = new Request.Builder()
+                .url(ALIYUN_RELEASE_MANIFEST)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("User-Agent", "TVBox-Car/" + local)
+                .build();
+        String body;
+        try (Response response = ManifestClient.ALIYUN.newCall(request).execute()) {
+            ResponseBody responseBody = response.body();
+            body = responseBody == null ? "" : responseBody.string();
+            if (!response.isSuccessful()) throw new IOException("HTTP " + response.code());
         }
-        if (hasUpdate && (manifest.apkUrl == null || manifest.apkUrl.length() == 0)) {
-            throw new IOException("R2 清单 " + manifest.version + " 没有下载地址");
-        }
-        return new Info(manifest.version, hasUpdate, local, manifest.version, manifest.notes,
-                manifest.apkUrl, manifest.apkUrl, lastPathSegment(manifest.apkUrl),
-                manifest.size, "R2", R2_MANIFEST, manifest.sha256);
+        return parseR2ManifestBody(body, local, "国内镜像", ALIYUN_RELEASE_MANIFEST);
     }
 
     /** APK 文件名（用于下载落盘命名）；取不到时返回 null，由调用方兜底。 */
@@ -615,18 +729,12 @@ public final class AppUpdate {
         DOWNLOAD_POOL.execute(() -> {
             File target = apkFile(appContext, info);
             File partial = new File(target.getAbsolutePath() + ".part");
-            String raw = info.apkUrlRaw != null ? info.apkUrlRaw : info.apkUrl;
-            String preferred = prefixOf(info.apkUrl, info.apkUrlRaw);
-            String mirror = "";
-            String[] candidates = isOfficialUrl(raw)
-                    ? new String[]{info.apkUrl != null ? info.apkUrl : raw}
-                    : UpdateVersion.downloadCandidates(raw, preferred, mirror);
+            String[] candidates = expandDownloadCandidates(info, GitHubCdn.shared());
             if (task.isCancelled()) {
                 post(() -> callback.onError("已取消下载（已下载部分保留，可继续）"));
                 return;
             }
-            // 先探测再下载：车机上裸 GitHub 资产常常「连得上但不回字节」，
-            // 直接下会卡在 0% 直到 75 秒读超时；镜像通常 1–2 秒就能回 206。
+            // 先并发实测各候选真实吞吐（R2 + 全部 GitHub 国内镜像 + 直连），把真正跑得动的最快节点排到前面。
             candidates = orderByProbe(candidates);
             if (candidates.length > 0) info.apkUrl = candidates[0];
             Log.i(TAG, "download start size=" + info.apkSize + " -> " + target
@@ -675,12 +783,16 @@ public final class AppUpdate {
                         }
                         boolean hasMoreRetries = i < candidates.length - 1 || pass < DOWNLOAD_PASSES - 1;
                         if (finalizePartialApk(appContext, partial, target, info, callback, hasMoreRetries)) {
+                            rewardDownloadRoute(url);
                             return;
                         }
                     } catch (Exception error) {
                         String message = error.getClass().getSimpleName()
                                 + (error.getMessage() == null ? "" : (": " + error.getMessage()));
                         failures.add(message);
+                        if (!task.isCancelled()) {
+                            penalizeDownloadRoute(url);
+                        }
                         Log.w(TAG, "download failed pass=" + (pass + 1) + " " + (i + 1) + "/" + candidates.length
                                 + " kept=" + (partial.exists() ? partial.length() : 0) + " : " + message);
                     }
@@ -791,13 +903,43 @@ public final class AppUpdate {
      * 而同一资产的 gh 镜像 1–2 秒就能回 206。下载前先短超时并发探测，
      * 把「确实能拿到 APK 字节」的地址排到前面，避免用户长时间停在 0%。
      */
-    private static final int PROBE_CONNECT_TIMEOUT_MS = 6000;
-    private static final int PROBE_READ_TIMEOUT_MS = 7000;
-    private static final int PROBE_CALL_TIMEOUT_MS = 9000;
-    private static final int PROBE_PARALLEL = 4;
-    private static final int PROBE_MAX_CANDIDATES = 8;
-    /** 探测读多少字节来算吞吐：64 KB 在 200 KB/s 上约 0.3 秒，在 20 KB/s 上约 3 秒。 */
-    private static final int PROBE_BYTES = 64 * 1024;
+    /**
+     * 展开全部可实测的 HTTPS 下载候选：R2 主源 + 配对的 GitHub Release 全部可用镜像节点 + 直连兜底。
+     * 所有地址最终都指向同一份签名 APK，支持跨通道 Range 断点续传与 SHA-256 / 证书校验。
+     */
+    public static String[] expandDownloadCandidates(Info info, GitHubCdn cdn) {
+        if (info == null) return new String[0];
+        return UpdateVersion.expandDownloadCandidates(OWNER, REPO, R2_BASE, R2_PROJECT,
+                info.apkUrl, info.apkUrlRaw, info.apkName, info.remoteVersion, info.tag, cdn);
+    }
+
+    private static void penalizeDownloadRoute(String url) {
+        String host = GitHubCdn.hostOf(url);
+        String origin = GitHubCdn.canonical(url);
+        if (host != null && origin != null && GitHubCdn.node(host) != null) {
+            GitHubCdn.shared().failure(host, origin, 0, false);
+            Log.w(TAG, "penalized slow/failed mirror node=" + host);
+        }
+    }
+
+    private static void rewardDownloadRoute(String url) {
+        String host = GitHubCdn.hostOf(url);
+        String origin = GitHubCdn.canonical(url);
+        if (host != null && origin != null && GitHubCdn.node(host) != null) {
+            GitHubCdn.shared().success(host, origin);
+        }
+    }
+
+    private static final int PROBE_CONNECT_TIMEOUT_MS = 4000;
+    private static final int PROBE_READ_TIMEOUT_MS = 5000;
+    private static final int PROBE_CALL_TIMEOUT_MS = 7000;
+    private static final int PROBE_PARALLEL = 9;
+    private static final int PROBE_MAX_CANDIDATES = 9;
+    /** 探测读满 128 KB 计算真实吞吐，避开“仅回 200 头 / 前 1 KB 快后面卡死”的假活节点。 */
+    private static final int PROBE_BYTES = 128 * 1024;
+    /** 已有至少 2 个 >= 200 KB/s 的可用节点且已等满 2.5s 时立即提前结束探测，避免空等死节点超时。 */
+    private static final long PROBE_EARLY_DONE_MIN_MS = 2500L;
+    private static final int PROBE_FAST_KBPS = 200;
 
     private static final OkHttpClient PROBE_CLIENT = PlainHttp.systemDnsWithDohFallback().newBuilder()
             .connectTimeout(PROBE_CONNECT_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -805,29 +947,24 @@ public final class AppUpdate {
             .callTimeout(PROBE_CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
+            .retryOnConnectionFailure(false)
             .build();
 
-    /**
-     * 探测一个地址：既确认能返回 APK 字节，也测量真实吞吐。
-     *
-     * <p>只看首字节延迟会做出错误判断：车机上直连 GitHub 往往 1 秒内就回 200/206，
-     * 但正文只有 18–44 KB/s，排到第一位就是又回到「进度条几乎不动」。所以这里读满
-     * {@link #PROBE_BYTES} 字节并计算 KB/s。</p>
-     *
-     * @return {@code {latencyMs, kbps}}；不可用返回 {@code null}
-     */
-    private static int[] probe(String url) {
+    private static int[] probe(String url, List<okhttp3.Call> activeCalls) {
         Request request = new Request.Builder()
                 .url(url)
                 .header("User-Agent", "TVBox-Car/probe")
                 .header("Range", "bytes=0-" + (PROBE_BYTES - 1))
+                .tag(GitHubCdnInterceptor.PinnedRoute.class, GitHubCdnInterceptor.PinnedRoute.INSTANCE)
+                .tag(GitHubCdnInterceptor.StreamingRequest.class, GitHubCdnInterceptor.StreamingRequest.INSTANCE)
                 .build();
         long started = System.currentTimeMillis();
-        try (Response response = PROBE_CLIENT.newCall(request).execute()) {
+        okhttp3.Call call = PROBE_CLIENT.newCall(request);
+        if (activeCalls != null) activeCalls.add(call);
+        try (Response response = call.execute()) {
             ResponseBody body = response.body();
             if (!response.isSuccessful() || body == null) return null;
-            byte[] buffer = new byte[8 * 1024];
+            byte[] buffer = new byte[16 * 1024];
             int total = 0;
             int first = -1;
             int second = -1;
@@ -856,52 +993,54 @@ public final class AppUpdate {
             return new int[]{(int) elapsed, kbps};
         } catch (Exception error) {
             return null;
+        } finally {
+            if (activeCalls != null) activeCalls.remove(call);
         }
     }
 
-    /**
-     * 直连 GitHub 要「快出镜像这么多倍」才允许排第一。
-     *
-     * <p>实测依据：车机直连 GitHub 常出现「首包很快、随后掉到 18–44 KB/s」，而镜像能
-     * 稳定跑完 50 MB。短探测窗口下直连偶尔测得比镜像快，直接采信就会反复落回慢速线路，
-     * 所以给它设一个明显更高的门槛。</p>
-     */
     private static final int DIRECT_OVERRIDE_FACTOR = 3;
 
-    /**
-     * 并发探测候选地址并排序：先按「可用且够快」，再按延迟。
-     *
-     * <p>排序键依次是：探测失败 &lt; 慢速可用 &lt; 快速可用；同类内按延迟升序。
-     * 慢速候选不会被丢弃，只是排在快速候选后面——镜像全挂时仍然能靠它下完。
-     * 探测失败的同样保留在最后兜底，不会因为一次探测失败就放弃更新。</p>
-     */
     static String[] orderByProbe(String[] candidates) {
         if (candidates == null || candidates.length <= 1) return candidates;
         int limit = Math.min(candidates.length, PROBE_MAX_CANDIDATES);
         ExecutorService pool = Executors.newFixedThreadPool(Math.min(PROBE_PARALLEL, limit));
-        List<java.util.concurrent.Future<int[]>> futures = new ArrayList<>();
+        CompletionService<int[]> cs = new ExecutorCompletionService<>(pool);
+        List<okhttp3.Call> activeCalls = Collections.synchronizedList(new ArrayList<>(limit));
+        long startedAt = System.currentTimeMillis();
+        long deadline = startedAt + PROBE_CALL_TIMEOUT_MS + 1000L;
         try {
             for (int i = 0; i < limit; i++) {
                 final int index = i;
-                futures.add(pool.submit(() -> {
-                    int[] measured = probe(candidates[index]);
+                cs.submit(() -> {
+                    int[] measured = probe(candidates[index], activeCalls);
                     return measured == null ? null : new int[]{index, measured[0], measured[1]};
-                }));
+                });
             }
-            // 每项测量结果：{候选下标, 延迟ms, KB/s}
             List<int[]> measured = new ArrayList<>();
-            for (java.util.concurrent.Future<int[]> future : futures) {
+            int fastCount = 0;
+            for (int completed = 0; completed < limit; completed++) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
+                if (fastCount >= 2 && System.currentTimeMillis() - startedAt >= PROBE_EARLY_DONE_MIN_MS) {
+                    break;
+                }
+                long pollMs = (fastCount >= 2)
+                        ? Math.max(1L, Math.min(remaining, PROBE_EARLY_DONE_MIN_MS - (System.currentTimeMillis() - startedAt)))
+                        : remaining;
                 try {
-                    int[] result = future.get(PROBE_CALL_TIMEOUT_MS + 2000L,
-                            java.util.concurrent.TimeUnit.MILLISECONDS);
-                    if (result != null) measured.add(result);
+                    Future<int[]> future = cs.poll(pollMs, TimeUnit.MILLISECONDS);
+                    if (future == null) {
+                        if (fastCount >= 2) break;
+                        continue;
+                    }
+                    int[] result = future.get();
+                    if (result != null) {
+                        measured.add(result);
+                        if (result[2] >= PROBE_FAST_KBPS) fastCount++;
+                    }
                 } catch (Exception ignored) {
-                    // 探测超时按不可用处理，候选仍会进入兜底顺序
                 }
             }
-            // 直连 GitHub 在车机上典型表现是「偶发快、随后掉到十几 KB/s」，短探测容易把它
-            // 测成最快；镜像稳定但 64 KB 短窗口常偏低。所以默认镜像优先，直连必须快出
-            // DIRECT_OVERRIDE_FACTOR 倍才允许排到镜像前面。
             int bestMirrorKbps = 0;
             for (int[] item : measured) {
                 if (!isDirectGithubUrl(candidates[item[0]])) {
@@ -914,7 +1053,6 @@ public final class AppUpdate {
                 boolean direct = isDirectGithubUrl(candidates[item[0]]);
                 if (direct && bestMirrorKbps > 0
                         && item[2] < bestMirrorKbps * DIRECT_OVERRIDE_FACTOR) {
-                    // 直连没明显更快：保留为兜底，排在所有可用镜像之后
                     fallback.add(candidates[item[0]]);
                 } else {
                     rankable.add(item);
@@ -938,12 +1076,18 @@ public final class AppUpdate {
                 int first = rankable.isEmpty() ? -1 : rankable.get(0)[2];
                 Log.i(TAG, "probe ok first=" + ordered.get(0) + " measured=" + measured.size()
                         + " best_kbps=" + first + " best_mirror_kbps=" + bestMirrorKbps
+                        + " elapsedMs=" + (System.currentTimeMillis() - startedAt)
                         + " fallback=" + fallback.size() + "/" + limit);
             } else {
                 Log.w(TAG, "probe found no reachable candidate, keeping original order");
             }
             return ordered.toArray(new String[0]);
         } finally {
+            synchronized (activeCalls) {
+                for (okhttp3.Call c : activeCalls) {
+                    try { c.cancel(); } catch (Throwable ignored) {}
+                }
+            }
             pool.shutdownNow();
         }
     }
@@ -967,18 +1111,12 @@ public final class AppUpdate {
         POOL.execute(() -> {
             String raw = info.apkUrlRaw != null ? info.apkUrlRaw : info.apkUrl;
             String best = null;
-            if (raw != null) {
-                String preferred = prefixOf(info.apkUrl, info.apkUrlRaw);
-                String mirror = ""; // No user-facing mirror preference; shared built-ins only.
-                String[] candidates = isOfficialUrl(raw)
-                        ? new String[]{info.apkUrl != null ? info.apkUrl : raw}
-                        : com.github.tvbox.osc.util.GitHubCdn.shared().candidates(raw).toArray(new String[0]);
+            String[] candidates = expandDownloadCandidates(info, GitHubCdn.shared());
+            if (candidates.length > 0) {
                 String[] ordered = orderByProbe(candidates);
-                // orderByProbe 已经把「可用且够快」的排在最前，直接用第一个；
-                // 这里不再二次探测——重复探测只会把弹窗再多卡一个探测周期。
                 if (ordered.length > 0) best = ordered[0];
-                if (best == null) best = raw;
             }
+            if (best == null) best = raw;
             final String result = best != null ? best : info.releasePage;
             post(() -> callback.onUrl(result));
         });
@@ -989,6 +1127,8 @@ public final class AppUpdate {
 
     // 慢速切换：GitHub 资产域名常被限速到几十 KB/s，而它「不报错」，用户只会看着进度条
     // 十几分钟不动。所以前几个候选若在观察窗内太慢就主动放弃，把机会给镜像。
+    private static final long EARLY_STALL_WINDOW_MS = 10000L;
+    private static final long EARLY_STALL_MIN_BYTES = 128 * 1024L;
     private static final long SLOW_WINDOW_MS = 20000L;
     // 观察窗内至少要拿到总大小的这个比例（约 50 KB/s @50MB），否则判定为慢速。
     // 车机走 4G 常见 60~150 KB/s，阈值定高会把本来能下完的直连误杀。
@@ -1029,8 +1169,8 @@ public final class AppUpdate {
         Request.Builder builder = new Request.Builder()
                 .url(url)
                 .header("User-Agent", "TVBox-Car/" + info.localVersion)
-                .tag(com.github.tvbox.osc.util.GitHubCdnInterceptor.StreamingRequest.class,
-                        com.github.tvbox.osc.util.GitHubCdnInterceptor.StreamingRequest.INSTANCE);
+                .tag(GitHubCdnInterceptor.PinnedRoute.class, GitHubCdnInterceptor.PinnedRoute.INSTANCE)
+                .tag(GitHubCdnInterceptor.StreamingRequest.class, GitHubCdnInterceptor.StreamingRequest.INSTANCE);
         if (resumeFrom > 0) builder.header("Range", "bytes=" + resumeFrom + "-");
         Request request = builder.build();
         long lastPost = 0L;
@@ -1071,13 +1211,15 @@ public final class AppUpdate {
                     out.write(buffer, 0, read);
                     done += read;
                     long now = System.currentTimeMillis();
-                    // 续传时「慢速」按本轮新增量算，否则早已存在的字节会让慢速判定失效。
-                    if (allowSlowAbort && now - startedAt >= SLOW_WINDOW_MS
-                            && done - resumeDone < slowTarget) {
+                    long elapsed = now - startedAt;
+                    long gained = done - resumeDone;
+                    // 10s 早期死流快切（<128 KB 即 ~12 KB/s）+ 20s 慢速切换；最后一个候选放行跑完。
+                    if (allowSlowAbort && ((elapsed >= EARLY_STALL_WINDOW_MS && gained < EARLY_STALL_MIN_BYTES)
+                            || (elapsed >= SLOW_WINDOW_MS && gained < slowTarget))) {
                         out.flush();
-                        long kbps = (done - resumeDone) * 1000L / Math.max(1L, now - startedAt) / 1024L;
+                        long kbps = gained * 1000L / Math.max(1L, elapsed) / 1024L;
                         throw new IOException("速度过慢（" + kbps + " KB/s，"
-                                + Math.max(1, (now - startedAt) / 1000L) + " 秒仅 " + (done - resumeDone) + " 字节）");
+                                + Math.max(1, elapsed / 1000L) + " 秒仅 " + gained + " 字节）");
                     }
                     if (now - lastPost >= PROGRESS_INTERVAL_MS) {
                         lastPost = now;

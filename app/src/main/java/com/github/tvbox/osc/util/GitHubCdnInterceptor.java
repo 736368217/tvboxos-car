@@ -68,6 +68,15 @@ public final class GitHubCdnInterceptor implements Interceptor {
         public static final StreamingRequest INSTANCE = new StreamingRequest();
         private StreamingRequest() {}
     }
+    /**
+     * Tag class for explicit per-mirror probing/downloading (e.g. AppUpdate): keeps the caller's
+     * concrete mirror URL without unwrapping/rerouting to another node, while still enforcing
+     * strict platform TLS validation, redirect allowlist, cookie stripping and HTML rejection.
+     */
+    public static final class PinnedRoute {
+        public static final PinnedRoute INSTANCE = new PinnedRoute();
+        private PinnedRoute() {}
+    }
     private static final class Route {
         final String nodeHost;
         Route(String host) { nodeHost = host; }
@@ -79,6 +88,9 @@ public final class GitHubCdnInterceptor implements Interceptor {
 
     @Override public Response intercept(Chain chain) throws IOException {
         Request original = chain.request();
+        if (original.tag(PinnedRoute.class) != null) {
+            return proceedPinned(chain, original);
+        }
         if (!eligible(original)) return chain.proceed(original);
         String origin = GitHubCdn.canonical(original.url().toString());
         Request logical = original.newBuilder().url(origin).build();
@@ -134,7 +146,9 @@ public final class GitHubCdnInterceptor implements Interceptor {
                         response = null;
                         continue;
                     }
-                    policy.success(host, origin);
+                    if (!streaming) {
+                        policy.success(host, origin);
+                    }
                     log("ok node=" + host + " origin=" + URI.create(origin).getHost() + " http=" + response.code());
                 } else {
                     policy.directSuccess(origin);
@@ -167,6 +181,53 @@ public final class GitHubCdnInterceptor implements Interceptor {
         }
         throw failure == null ? new IOException("No GitHub route completed") : failure;
     }
+    private Response proceedPinned(Chain chain, Request original) throws IOException {
+        String rawUrl = original.url().toString();
+        String origin = GitHubCdn.canonical(rawUrl);
+        if (origin == null) return chain.proceed(original);
+        String host = original.url().host();
+        boolean mirror = GitHubCdn.node(host) != null;
+        Request request = original.newBuilder()
+                .tag(Route.class, new Route(host))
+                .removeHeader("Host")
+                .build();
+        if (mirror) request = request.newBuilder().header("Cache-Control", "no-cache").build();
+        Response response = null;
+        try {
+            response = chain.proceed(request);
+            if (mirror) {
+                String redirect = response.header("Location");
+                if (redirect != null && response.code() >= 300 && response.code() < 400) {
+                    HttpUrl target = response.request().url().resolve(redirect);
+                    if (target == null || !target.isHttps() || !GitHubCdn.allowedRedirect(target.host(), host)) {
+                        throw new RetiredNode();
+                    }
+                }
+                if (response.isSuccessful() && response.body() != null && original.method().equals("GET")) {
+                    String prefix = response.peekBody(512).string();
+                    if (GitHubCdn.unexpectedHtml(origin, response.header("Content-Type"), prefix)) {
+                        throw new RetiredNode();
+                    }
+                }
+                if (response.code() >= 400) {
+                    policy.failure(host, origin, response.code(), false);
+                }
+            }
+            Response.Builder result = response.newBuilder();
+            if (mirror) {
+                result.removeHeader("Set-Cookie").removeHeader("Set-Cookie2");
+                if (response.body() != null) result.body(track(response.body(), host, origin, chain.call()));
+            }
+            return result.build();
+        } catch (IOException error) {
+            if (response != null) response.close();
+            if (mirror && !chain.call().isCanceled() && !callerDeadline(error)) {
+                policy.failure(host, origin, 0, retired(error));
+            }
+            throw error;
+        }
+    }
+
     private static boolean retired(Throwable error) {
         // Only TLS/identity failures justify a long retirement. Parking pages and unexpected
         // redirects get the ordinary cooldown so a single bad response can't remove a node.

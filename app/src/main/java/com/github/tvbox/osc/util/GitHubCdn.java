@@ -38,11 +38,16 @@ public final class GitHubCdn {
             return "https://" + host + "/" + (stripScheme ? origin.substring(8) : origin);
         }
     }
-    // Only nodes verified with public bytes are active. API capability is measured separately.
+    // Only nodes verified with public bytes are active. Ordered by measured China-direct throughput.
     private static final Node[] NODES = {
-            new Node("v4.gh-proxy.org", true, true), new Node("gh-proxy.com", true, true),
-            new Node("gh-proxy.org", true, true), new Node("cdn.gh-proxy.org", true, true),
-            new Node("ghproxy.net", false, false), new Node("ghfast.top", false, false)
+            new Node("edgeone.gh-proxy.org", true, true),
+            new Node("cdn.gh-proxy.org", true, true),
+            new Node("hk.gh-proxy.org", true, true),
+            new Node("gh-proxy.org", true, true),
+            new Node("v4.gh-proxy.org", true, true),
+            new Node("gh-proxy.com", true, true),
+            new Node("ghfast.top", false, false),
+            new Node("ghproxy.net", false, false)
     };
     private volatile Store store;
     private final Clock clock;
@@ -181,6 +186,32 @@ public final class GitHubCdn {
     }
     public synchronized void directFailure(String origin) {
         store.put(KEY + "direct:" + kind(origin) + ":until", String.valueOf(clock.now() + DIRECT_COOLDOWN_MS));
+    }
+
+    /** Returns all currently available wrapped mirror URLs for a canonical GitHub origin (preferred first). */
+    public List<String> mirrorUrls(String input) {
+        String origin = canonical(input);
+        if (origin == null) return Collections.emptyList();
+        List<String> mirrors = new ArrayList<>(NODES.length);
+        String preferred = store.get(KEY + "preferred:" + kind(origin));
+        Node first = node(preferred);
+        if (first != null && available(first.host, origin)) mirrors.add(first.apply(origin));
+        for (Node n : NODES) {
+            if (n == first || !available(n.host, origin)) continue;
+            mirrors.add(n.apply(origin));
+        }
+        return mirrors;
+    }
+
+    /** Extracts lowercase host of an http(s) URL, or null on invalid input. */
+    public static String hostOf(String url) {
+        if (url == null) return null;
+        try {
+            String host = URI.create(url.trim()).getHost();
+            return host == null ? null : host.toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     /** Snapshot at request start; disabled nodes are checked again before each actual attempt. */
